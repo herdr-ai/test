@@ -1,1 +1,1 @@
-"""Booking bot package (task #35)."""
+"""Booking bot package (tasks #35, #36)."""

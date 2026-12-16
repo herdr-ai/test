@@ -1,11 +1,19 @@
 """Command and callback handlers implementing the booking FSM dialog."""
 
+import os
+
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
+from aiogram.methods import SendMessage
 from aiogram.types import CallbackQuery, Message
 
-from bot.keyboards import build_dates_keyboard, build_services_keyboard, slots_keyboard
+from bot.keyboards import (
+    build_dates_keyboard,
+    build_services_keyboard,
+    confirm_keyboard,
+    slots_keyboard,
+)
 from bot.repository import Booking, BookingRepository
 from bot.states import BookingStates
 from bot.validation import validate_name, validate_phone
@@ -15,6 +23,22 @@ router = Router(name="booking")
 
 def _service_line(service) -> str:
     return f"{service.title} — {service.price} ₽"
+
+
+def _booking_details(service, date: str, time: str, name: str, phone: str) -> str:
+    """Shared textual details of a booking (card, user and admin messages)."""
+    return (
+        f"Услуга: {_service_line(service)}\n"
+        f"Дата: {date}\n"
+        f"Время: {time}\n"
+        f"Имя: {name}\n"
+        f"Телефон: {phone}"
+    )
+
+
+def _admin_chat_id() -> str:
+    """Chat id of the administrator chat (empty string if not configured)."""
+    return os.environ.get("ADMIN_CHAT_ID", "").strip()
 
 
 @router.message(CommandStart())
@@ -121,7 +145,7 @@ async def on_name_entered(message: Message, state: FSMContext) -> None:
 async def on_phone_entered(
     message: Message, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """Validate the phone, finalize the booking and reset the FSM."""
+    """Validate the phone and show the confirmation card (task #36)."""
     phone = validate_phone(message.text or "")
     if phone is None:
         await message.answer(
@@ -129,6 +153,26 @@ async def on_phone_entered(
         )
         return
 
+    await state.update_data(phone=phone)
+    data = await state.get_data()
+    service = repo.get_service(data["service_id"])
+    details = _booking_details(
+        service, data["date"], data["time"], data["name"], phone
+    )
+    await state.set_state(BookingStates.confirming)
+    await message.answer(
+        f"Проверьте данные записи:\n{details}",
+        reply_markup=confirm_keyboard(),
+    )
+
+
+@router.callback_query(
+    BookingStates.confirming, F.data == "confirm:yes"
+)
+async def on_confirm_chosen(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository, bot
+) -> None:
+    """Save the confirmed booking, notify the user and the admin chat."""
     data = await state.get_data()
     service = repo.get_service(data["service_id"])
     booking = Booking(
@@ -138,15 +182,37 @@ async def on_phone_entered(
         date=data["date"],
         time=data["time"],
         name=data["name"],
-        phone=phone,
+        phone=data["phone"],
+        status="confirmed",
     )
     repo.save_booking(booking)
     await state.clear()
-    await message.answer(
-        "Готово! Запись оформлена:\n"
-        f"Услуга: {booking.service_title} — {booking.price} ₽\n"
-        f"Дата: {booking.date}\n"
-        f"Время: {booking.time}\n"
-        f"Имя: {booking.name}\n"
-        f"Телефон: {booking.phone}"
+
+    details = _booking_details(
+        service, booking.date, booking.time, booking.name, booking.phone
     )
+    await callback.message.edit_text(f"Готово! Запись подтверждена:\n{details}")
+    await callback.answer("Запись подтверждена")
+
+    admin_chat_id = _admin_chat_id()
+    if admin_chat_id:
+        try:
+            chat_id: int | str = int(admin_chat_id)
+        except ValueError:
+            chat_id = admin_chat_id
+        await SendMessage(
+            chat_id=chat_id,
+            text=f"🆕 Новая запись!\n{details}\nСтатус: confirmed",
+        ).as_(bot)
+
+
+@router.callback_query(
+    BookingStates.confirming, F.data == "confirm:cancel"
+)
+async def on_cancel_chosen(callback: CallbackQuery, state: FSMContext) -> None:
+    """Reset the dialog state and inform the user the booking was dropped."""
+    await state.clear()
+    await callback.message.edit_text(
+        "Запись отменена. Начните заново командой /book, если захотите записаться."
+    )
+    await callback.answer("Отменено")

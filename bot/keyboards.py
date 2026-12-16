@@ -57,6 +57,18 @@ def dates_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def confirm_keyboard() -> InlineKeyboardMarkup:
+    """Confirm/cancel buttons of the booking confirmation card (task #36)."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Подтвердить", callback_data="confirm:yes"),
+                InlineKeyboardButton(text="Отменить", callback_data="confirm:cancel"),
+            ]
+        ]
+    )
+
+
 def slots_keyboard(slots: Iterable[str]) -> InlineKeyboardMarkup:
     """Time slot buttons laid out in rows of ``SLOTS_PER_ROW``."""
     buttons = [

@@ -15,7 +15,11 @@ class Service:
 
 @dataclass(frozen=True)
 class Booking:
-    """A finalized booking record."""
+    """A finalized booking record.
+
+    ``status`` is ``"pending"`` while the booking is being composed and
+    ``"confirmed"`` once the client has confirmed it (task #36).
+    """
 
     service_id: str
     service_title: str
@@ -24,6 +28,7 @@ class Booking:
     time: str
     name: str
     phone: str
+    status: str = "pending"
 
 
 class BookingRepository:

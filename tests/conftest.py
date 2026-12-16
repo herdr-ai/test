@@ -69,6 +69,12 @@ def make_callback(
     return callback.as_(bot)
 
 
+@pytest.fixture(autouse=True)
+def _clean_admin_chat(monkeypatch):
+    """ADMIN_CHAT_ID must not leak from the host environment into tests."""
+    monkeypatch.delenv("ADMIN_CHAT_ID", raising=False)
+
+
 @pytest.fixture
 def bot() -> FakeBot:
     return FakeBot()

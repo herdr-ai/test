@@ -94,34 +94,36 @@ class TestPhoneStep:
             name="Иван",
         )
 
-    async def test_valid_phone_finalizes_booking(self, bot, state, repo):
+    async def test_valid_phone_shows_confirmation_card(self, bot, state, repo):
         await self._setup(bot, state, repo)
         message = make_message("8 (999) 123-45-67", bot)
 
         await on_phone_entered(message=message, state=state, repo=repo)
 
-        bookings = repo.get_bookings()
-        assert len(bookings) == 1
-        booking = bookings[0]
-        assert booking.service_id == "haircut"
-        assert booking.date == "2026-01-10"
-        assert booking.time == "12:00"
-        assert booking.name == "Иван"
-        assert booking.phone == "+79991234567"
-        assert booking.price == 1500
+        # nothing is saved before the client confirms (task #36)
+        assert repo.get_bookings() == []
+        assert await current_state(state) == BookingStates.confirming
+        assert (await state.get_data())["phone"] == "+79991234567"
+        text = bot.last_text()
+        assert "+79991234567" in text
+        assert "Стрижка" in text
+        sent = bot.sent_messages()[-1]
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == ["confirm:yes", "confirm:cancel"]
 
-    async def test_booking_summary_sent_and_fsm_reset(self, bot, state, repo):
+    async def test_confirmation_card_lists_all_details(self, bot, state, repo):
         await self._setup(bot, state, repo)
         message = make_message("+79991234567", bot)
 
         await on_phone_entered(message=message, state=state, repo=repo)
 
-        assert await current_state(state) is None
-        assert await state.get_data() == {}
         text = bot.last_text()
-        assert "Готово" in text
-        assert "+79991234567" in text
-        assert "Стрижка" in text
+        for expected in ("Стрижка", "1500 ₽", "2026-01-10", "12:00", "Иван", "+79991234567"):
+            assert expected in text
 
     async def test_invalid_phone_reprompted(self, bot, state, repo):
         await self._setup(bot, state, repo)

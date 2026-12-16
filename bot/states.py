@@ -7,7 +7,8 @@ class BookingStates(StatesGroup):
     """States of the booking flow.
 
     Full flow: choosing_service -> choosing_date -> choosing_time
-    -> entering_name -> entering_phone -> (booking saved, state cleared).
+    -> entering_name -> entering_phone -> confirming
+    -> (booking confirmed/cancelled, state cleared).
     """
 
     choosing_service = State()
@@ -15,3 +16,4 @@ class BookingStates(StatesGroup):
     choosing_time = State()
     entering_name = State()
     entering_phone = State()
+    confirming = State()
