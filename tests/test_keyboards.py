@@ -99,12 +99,38 @@ class TestDatesKeyboard:
     def test_build_from_repository(self):
         repo = build_default_repository()
         kb = build_dates_keyboard(repo)
-        # 3 dates, 2 per page -> first page + a "next" button
+        # 3 dates, 2 per page -> first page + a "next" button + a "Назад" button
         assert _callbacks(kb) == [
             "date:2026-01-10",
             "date:2026-01-11",
             "dates_page:1",
+            "back:services",
         ]
+
+
+class TestDatesKeyboardBackButton:
+    """Task #37: the dates step (not the first one) must offer a "Назад" button."""
+
+    def test_back_button_present_on_first_page(self):
+        kb = dates_keyboard([f"2026-01-{d:02d}" for d in range(10, 13)])
+        assert "Назад" in _texts(kb)
+        assert "back:services" in _callbacks(kb)
+
+    def test_back_button_present_on_later_pages(self):
+        dates = [f"2026-01-{d:02d}" for d in range(10, 16)]  # 3 pages of 2
+        kb = dates_keyboard(dates, page=2, per_page=DATES_PER_PAGE)
+        assert "Назад" in _texts(kb)
+        assert "back:services" in _callbacks(kb)
+
+    def test_back_button_is_in_its_own_last_row(self):
+        kb = dates_keyboard([f"2026-01-{d:02d}" for d in range(10, 13)])
+        assert kb.inline_keyboard[-1] == [b for b in kb.inline_keyboard[-1] if b.text == "Назад"]
+        assert len(kb.inline_keyboard[-1]) == 1
+        assert kb.inline_keyboard[-1][0].callback_data == "back:services"
+
+    def test_build_from_repository_has_back_button(self):
+        repo = build_default_repository()
+        assert _callbacks(build_dates_keyboard(repo))[-1] == "back:services"
 
 
 class TestSlotsKeyboard:
@@ -115,13 +141,47 @@ class TestSlotsKeyboard:
 
     def test_rows_of_three(self):
         kb = slots_keyboard(["10:00", "11:00", "12:00", "13:00"])
-        assert [len(row) for row in kb.inline_keyboard] == [SLOTS_PER_ROW, 1]
+        # slot rows plus a trailing "Назад" row (task #37)
+        assert [len(row) for row in kb.inline_keyboard] == [SLOTS_PER_ROW, 1, 1]
 
-    def test_empty_slots(self):
-        assert slots_keyboard([]).inline_keyboard == []
+    def test_empty_slots_still_have_back_button(self):
+        kb = slots_keyboard([])
+        assert _texts(kb) == ["Назад"]
+        assert _callbacks(kb) == ["back:dates"]
 
     def test_build_from_repository(self):
         repo = build_default_repository()
         kb = build_slots_keyboard(repo, "2026-01-11")
         assert "time:18:00" in _callbacks(kb)
-        assert len(_callbacks(kb)) == 4
+        assert len([c for c in _callbacks(kb) if c.startswith("time:")]) == 4
+
+
+class TestSlotsKeyboardBackButton:
+    """Task #37: the time step (after the dates one) must offer a "Назад" button."""
+
+    def test_back_button_present(self):
+        kb = slots_keyboard(["10:00", "12:00"])
+        assert "Назад" in _texts(kb)
+        assert "back:dates" in _callbacks(kb)
+
+    def test_back_button_is_in_its_own_last_row(self):
+        kb = slots_keyboard(["10:00", "12:00", "13:00", "15:00"])
+        last_row = kb.inline_keyboard[-1]
+        assert len(last_row) == 1
+        assert last_row[0].text == "Назад"
+        assert last_row[0].callback_data == "back:dates"
+
+    def test_build_from_repository_has_back_button(self):
+        repo = build_default_repository()
+        kb = build_slots_keyboard(repo, "2026-01-11")
+        assert _callbacks(kb)[-1] == "back:dates"
+
+
+class TestServicesKeyboardHasNoBackButton:
+    """Task #37: the first step must NOT offer a "Назад" button."""
+
+    def test_no_back_button_on_services_step(self):
+        repo = build_default_repository()
+        kb = build_services_keyboard(repo)
+        assert "Назад" not in _texts(kb)
+        assert not any(c.startswith("back:") for c in _callbacks(kb))

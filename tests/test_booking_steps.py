@@ -69,12 +69,14 @@ class TestDateChosen:
             for row in edited.reply_markup.inline_keyboard
             for btn in row
         ]
-        # 2026-01-11 has an extra 18:00 slot in the default repository
+        # 2026-01-11 has an extra 18:00 slot in the default repository,
+        # plus a trailing "Назад" button (task #37)
         assert callbacks == [
             "time:10:00",
             "time:12:00",
             "time:15:00",
             "time:18:00",
+            "back:dates",
         ]
 
     async def test_date_without_slots_shows_alert(self, bot, state, repo):

@@ -13,6 +13,17 @@ DATES_PER_PAGE = 2
 #: How many time slot buttons are shown per row.
 SLOTS_PER_ROW = 3
 
+#: Callback data of the "Назад" button on the dates step (back to services).
+BACK_TO_SERVICES = "back:services"
+
+#: Callback data of the "Назад" button on the time step (back to dates).
+BACK_TO_DATES = "back:dates"
+
+
+def _back_button(callback_data: str) -> InlineKeyboardButton:
+    """The shared "Назад" button used on steps after the first one (task #37)."""
+    return InlineKeyboardButton(text="Назад", callback_data=callback_data)
+
 
 def services_keyboard(services: Iterable[Service]) -> InlineKeyboardMarkup:
     """One button per service; title and price are on the button."""
@@ -54,6 +65,8 @@ def dates_keyboard(
         )
     if navigation:
         rows.append(navigation)
+    # Task #37: the dates step is not the first one, add a "Назад" button.
+    rows.append([_back_button(BACK_TO_SERVICES)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -78,6 +91,8 @@ def slots_keyboard(slots: Iterable[str]) -> InlineKeyboardMarkup:
     rows: List[List[InlineKeyboardButton]] = [
         buttons[i : i + SLOTS_PER_ROW] for i in range(0, len(buttons), SLOTS_PER_ROW)
     ]
+    # Task #37: the time step follows the dates one, add a "Назад" button.
+    rows.append([_back_button(BACK_TO_DATES)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
