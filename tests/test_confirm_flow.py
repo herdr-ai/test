@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 
 from bot.handlers import (
-    cmd_book,
+    on_start_book,
     on_cancel_chosen,
     on_confirm_chosen,
     on_date_chosen,
@@ -18,15 +18,19 @@ from bot.handlers import (
     on_service_chosen,
     on_time_chosen,
 )
-from bot.keyboards import confirm_keyboard
+from bot.keyboards import START_BOOK, confirm_keyboard
 from bot.repository import Booking
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
 
 async def _to_confirming(bot, state, repo):
-    """Drive the FSM from /book up to the confirmation card."""
-    await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+    """Drive the FSM from the "Записаться" button up to the confirmation card."""
+    await on_start_book(
+        callback=make_callback(START_BOOK, bot, make_message("(menu)", bot)),
+        state=state,
+        repo=repo,
+    )
     await on_service_chosen(
         callback=make_callback("service:haircut", bot, make_message("(kb)", bot)),
         state=state,
@@ -207,6 +211,11 @@ class TestCancelChosen:
             state=state,
         )
 
-        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+        # the "Записаться" button starts a fresh booking from any state
+        await on_start_book(
+            callback=make_callback(START_BOOK, bot, make_message("(menu)", bot)),
+            state=state,
+            repo=repo,
+        )
 
         assert await current_state(state) == BookingStates.choosing_service

@@ -22,6 +22,9 @@ BACK_TO_DATES = "back:dates"
 #: Callback data of the "Отмена" button on the contact input steps (task #40).
 CANCEL_INPUT = "cancel:input"
 
+#: Callback data of the "Записаться" button on the main menu (task #41).
+START_BOOK = "start:book"
+
 
 def _back_button(callback_data: str) -> InlineKeyboardButton:
     """The shared "Назад" button used on steps after the first one (task #37)."""
@@ -71,6 +74,19 @@ def dates_keyboard(
     # Task #37: the dates step is not the first one, add a "Назад" button.
     rows.append([_back_button(BACK_TO_SERVICES)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def main_menu_keyboard() -> InlineKeyboardMarkup:
+    """Main menu with the primary action button (task #41).
+
+    Shown after /start: the "Записаться" button starts the booking dialog,
+    replacing the old "отправьте /book" textual instruction.
+    """
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📅 Записаться", callback_data=START_BOOK)]
+        ]
+    )
 
 
 def confirm_keyboard() -> InlineKeyboardMarkup:

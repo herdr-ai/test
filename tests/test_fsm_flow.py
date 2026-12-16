@@ -14,9 +14,10 @@ from bot.handlers import (
     on_name_entered,
     on_phone_entered,
     on_service_chosen,
+    on_start_book,
     on_time_chosen,
 )
-from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES
+from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES, START_BOOK
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
@@ -25,12 +26,18 @@ class FullBookingCycle:
     """Drives the whole dialog step by step against the mocked API."""
 
     async def run(self, bot, state, repo):
-        # 1. /start
+        # 1. /start -> greeting with the main menu keyboard (task #41)
         await cmd_start(message=make_message("/start", bot), state=state)
         assert await current_state(state) is None
+        menu = bot.sent_messages()[-1]
+        assert menu.reply_markup is not None
 
-        # 2. /book -> services list
-        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+        # 2. press the "Записаться" button -> services list
+        await on_start_book(
+            callback=make_callback(START_BOOK, bot, make_message("(menu)", bot)),
+            state=state,
+            repo=repo,
+        )
         assert await current_state(state) == BookingStates.choosing_service
 
         # 3. choose a service
@@ -128,8 +135,13 @@ async def test_full_cycle_messages(bot, state, repo, monkeypatch):
     assert len(admin_msgs) == 1
     assert "Стрижка" not in admin_msgs[0].text  # beard was booked, not haircut
     assert "Бритьё бороды" in admin_msgs[0].text
-    # the booking dialog never re-shows the services list after /book
-    service_lists = [m for m in sent if m.reply_markup and "service:" in str(m.reply_markup)]
+    # the dialog is entered via the "Записаться" button (task #41): the
+    # services keyboard appears once, in the edit triggered by the button
+    service_lists = [
+        m
+        for m in sent + edited
+        if m.reply_markup and "service:" in str(m.reply_markup)
+    ]
     assert len(service_lists) == 1
 
 
