@@ -2,10 +2,11 @@
 
 import pytest
 
-from bot.handlers import on_name_entered, on_phone_entered
+from bot.handlers import on_cancel_input, on_name_entered, on_phone_entered
+from bot.keyboards import CANCEL_INPUT
 from bot.states import BookingStates
 from bot.validation import validate_name, validate_phone
-from tests.conftest import current_state, make_message
+from tests.conftest import current_state, make_callback, make_message
 
 
 class TestValidateName:
@@ -82,6 +83,141 @@ class TestNameStep:
         assert await current_state(state) == BookingStates.entering_name
         assert "некорректно" in bot.last_text().lower()
         assert "name" not in await state.get_data()
+
+    async def test_name_prompt_carries_cancel_button(self, bot, state):
+        """Task #40: the name step shows the "Отмена" button."""
+        from bot.handlers import on_time_chosen
+
+        await state.set_state(BookingStates.choosing_time)
+        await state.update_data(service_id="haircut", date="2026-01-10")
+        await on_time_chosen(
+            callback=make_callback("time:12:00", bot, make_message("(kb)", bot)),
+            state=state,
+        )
+
+        sent = bot.edited_messages()[-1]
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [CANCEL_INPUT]
+
+    async def test_phone_prompt_carries_cancel_button(self, bot, state):
+        """Task #40: the phone step shows the "Отмена" button."""
+        await self._setup(bot, state)
+        message = make_message("Иван", bot)
+
+        await on_name_entered(message=message, state=state)
+
+        sent = bot.sent_messages()[-1]
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [CANCEL_INPUT]
+
+
+class TestCancelInputButton:
+    """Task #40: the "Отмена" button resets the FSM on the contact steps."""
+
+    async def test_cancel_from_name_step_resets_state(self, bot, state):
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(
+            service_id="haircut", date="2026-01-10", time="12:00"
+        )
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
+
+    async def test_cancel_from_name_step_informs_user(self, bot, state):
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="haircut", date="2026-01-10")
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert "отменён" in bot.last_text()
+
+    async def test_cancel_from_phone_step_resets_state(self, bot, state):
+        await state.set_state(BookingStates.entering_phone)
+        await state.update_data(
+            service_id="haircut",
+            date="2026-01-10",
+            time="12:00",
+            name="Иван",
+        )
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
+
+
+class TestCancelHandlerRegistration:
+    """Task #40 rework: the cancel handler must be registered via StateFilter
+    covering both contact input states, not as two AND-ed positional states."""
+
+    @staticmethod
+    def _registered_state_filter():
+        from aiogram.filters.state import StateFilter
+
+        from bot.handlers import router
+
+        for handler in router.observers["callback_query"].handlers:
+            if handler.callback is on_cancel_input:
+                for fo in handler.filters:
+                    if isinstance(fo.callback, StateFilter):
+                        return fo.callback
+        return None
+
+    def test_handler_is_registered_on_the_router(self):
+        assert self._registered_state_filter() is not None
+
+    def test_filter_is_a_state_filter(self):
+        from aiogram.filters.state import StateFilter
+
+        assert isinstance(self._registered_state_filter(), StateFilter)
+
+    def test_filter_covers_name_state(self):
+        assert BookingStates.entering_name in self._registered_state_filter().states
+
+    def test_filter_covers_phone_state(self):
+        assert BookingStates.entering_phone in self._registered_state_filter().states
+
+    def test_filter_does_not_use_two_and_ed_states(self):
+        """Two positional states in a decorator would create an AND condition;
+        a single StateFilter must be used instead (review remark)."""
+        from aiogram.filters.state import StateFilter
+
+        from bot.handlers import router
+
+        filters = [
+            fo.callback
+            for handler in router.observers["callback_query"].handlers
+            if handler.callback is on_cancel_input
+            for fo in handler.filters
+        ]
+        state_filters = [f for f in filters if isinstance(f, StateFilter)]
+        assert len(state_filters) == 1
+        assert len(state_filters[0].states) == 2
 
 
 class TestPhoneStep:

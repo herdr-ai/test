@@ -19,6 +19,9 @@ BACK_TO_SERVICES = "back:services"
 #: Callback data of the "Назад" button on the time step (back to dates).
 BACK_TO_DATES = "back:dates"
 
+#: Callback data of the "Отмена" button on the contact input steps (task #40).
+CANCEL_INPUT = "cancel:input"
+
 
 def _back_button(callback_data: str) -> InlineKeyboardButton:
     """The shared "Назад" button used on steps after the first one (task #37)."""
@@ -78,6 +81,16 @@ def confirm_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="Подтвердить", callback_data="confirm:yes"),
                 InlineKeyboardButton(text="Отменить", callback_data="confirm:cancel"),
             ]
+        ]
+    )
+
+
+def cancel_keyboard() -> InlineKeyboardMarkup:
+    """Keyboard with the single "Отмена" button for the contact input steps
+    (name and phone) so the client can drop the dialog (task #40)."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Отмена", callback_data=CANCEL_INPUT)]
         ]
     )
 

@@ -9,6 +9,7 @@ from bot.handlers import (
     cmd_book,
     on_back_to_dates,
     on_back_to_services,
+    on_cancel_input,
     on_date_chosen,
     on_dates_page,
     on_name_entered,
@@ -16,7 +17,7 @@ from bot.handlers import (
     on_service_chosen,
     on_time_chosen,
 )
-from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES
+from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES, CANCEL_INPUT
 from bot.repository import BookingRepository, Service
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
@@ -205,6 +206,52 @@ class TestTimeChosen:
 
         assert await current_state(state) == BookingStates.entering_name
         assert "имя" in bot.edited_messages()[-1].text.lower()
+
+    async def test_name_step_shows_cancel_button(self, bot, state, repo):
+        """Task #40: the name input step is rendered with the "Отмена" button."""
+        await self._to_choosing_time(bot, state, repo)
+
+        await on_time_chosen(
+            callback=make_callback("time:12:00", bot, make_message("(kb)", bot)),
+            state=state,
+        )
+
+        edited = bot.edited_messages()[-1]
+        callbacks = [
+            btn.callback_data
+            for row in edited.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [CANCEL_INPUT]
+
+
+class TestCancelFromNameStep:
+    """Task #40: the "Отмена" button on the name step drops the dialog."""
+
+    async def test_cancel_resets_fsm_state(self, bot, state, repo):
+        await _to_entering_name(bot, state, repo)
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
+
+    async def test_cancel_informs_user(self, bot, state, repo):
+        await _to_entering_name(bot, state, repo)
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert "отменён" in bot.last_text()
 
 
 class TestBackToServicesButton:

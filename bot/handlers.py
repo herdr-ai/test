@@ -4,6 +4,7 @@ import os
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
+from aiogram.filters.state import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State
 from aiogram.methods import SendMessage
@@ -12,9 +13,11 @@ from aiogram.types import CallbackQuery, Message
 from bot.keyboards import (
     BACK_TO_DATES,
     BACK_TO_SERVICES,
+    CANCEL_INPUT,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
+    cancel_keyboard,
     confirm_keyboard,
     slots_keyboard,
 )
@@ -126,7 +129,9 @@ async def on_time_chosen(callback: CallbackQuery, state: FSMContext) -> None:
     time_slot = callback.data.split(":", 1)[1]
     await state.update_data(time=time_slot)
     await state.set_state(BookingStates.entering_name)
-    await callback.message.edit_text("Укажите ваше имя:")
+    await callback.message.edit_text(
+        "Укажите ваше имя:", reply_markup=cancel_keyboard()
+    )
     await callback.answer()
 
 
@@ -142,7 +147,10 @@ async def on_name_entered(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(name=name)
     await state.set_state(BookingStates.entering_phone)
-    await message.answer("Укажите ваш телефон в формате +79991234567:")
+    await message.answer(
+        "Укажите ваш телефон в формате +79991234567:",
+        reply_markup=cancel_keyboard(),
+    )
 
 
 @router.message(BookingStates.entering_phone)
@@ -218,6 +226,26 @@ async def on_cancel_chosen(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await callback.message.edit_text(
         "Запись отменена. Начните заново командой /book, если захотите записаться."
+    )
+    await callback.answer("Отменено")
+
+
+# -- "Отмена" (cancel) of the contact input steps, task #40 --------------------
+
+
+@router.callback_query(
+    StateFilter(BookingStates.entering_name, BookingStates.entering_phone),
+    F.data == CANCEL_INPUT,
+)
+async def on_cancel_input(callback: CallbackQuery, state: FSMContext) -> None:
+    """"Отмена" button on the name/phone input steps: reset the FSM state.
+
+    The whole booking dialog is dropped (``state.clear()``) and the user is
+    told how to start over (task #40).
+    """
+    await state.clear()
+    await callback.message.edit_text(
+        "Ввод отменён. Начните заново командой /book, если захотите записаться."
     )
     await callback.answer("Отменено")
 
@@ -335,11 +363,14 @@ async def cmd_back(
     elif current == BookingStates.entering_phone:
         await _rollback_data(state, BookingStates.entering_name)
         await state.set_state(BookingStates.entering_name)
-        text, keyboard = "Укажите ваше имя:", None
+        text, keyboard = "Укажите ваше имя:", cancel_keyboard()
     else:  # BookingStates.confirming
         await _rollback_data(state, BookingStates.entering_phone)
         await state.set_state(BookingStates.entering_phone)
-        text, keyboard = "Укажите ваш телефон в формате +79991234567:", None
+        text, keyboard = (
+            "Укажите ваш телефон в формате +79991234567:",
+            cancel_keyboard(),
+        )
 
     if keyboard is None:
         await message.answer(text)

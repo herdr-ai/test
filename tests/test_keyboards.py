@@ -1,11 +1,13 @@
 """Unit tests for the inline keyboard generators (stage 1)."""
 
 from bot.keyboards import (
+    CANCEL_INPUT,
     DATES_PER_PAGE,
     SLOTS_PER_ROW,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
+    cancel_keyboard,
     dates_keyboard,
     services_keyboard,
     slots_keyboard,
@@ -185,3 +187,25 @@ class TestServicesKeyboardHasNoBackButton:
         kb = build_services_keyboard(repo)
         assert "Назад" not in _texts(kb)
         assert not any(c.startswith("back:") for c in _callbacks(kb))
+
+
+class TestCancelKeyboard:
+    """Task #40: the contact input steps must offer an "Отмена" button."""
+
+    def test_cancel_button_present(self):
+        kb = cancel_keyboard()
+        assert "Отмена" in _texts(kb)
+
+    def test_cancel_button_callback_data(self):
+        kb = cancel_keyboard()
+        assert CANCEL_INPUT in _callbacks(kb)
+        assert kb.inline_keyboard[0][0].callback_data == CANCEL_INPUT
+
+    def test_cancel_keyboard_has_single_button(self):
+        kb = cancel_keyboard()
+        assert len(kb.inline_keyboard) == 1
+        assert len(kb.inline_keyboard[0]) == 1
+
+    def test_cancel_button_text_is_cancel(self):
+        kb = cancel_keyboard()
+        assert kb.inline_keyboard[0][0].text == "Отмена"
