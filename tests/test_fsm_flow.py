@@ -3,8 +3,11 @@
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 
 from bot.handlers import (
+    cmd_back,
     cmd_book,
     cmd_start,
+    on_back_to_dates,
+    on_back_to_services,
     on_confirm_chosen,
     on_date_chosen,
     on_dates_page,
@@ -13,6 +16,7 @@ from bot.handlers import (
     on_service_chosen,
     on_time_chosen,
 )
+from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
@@ -176,3 +180,224 @@ async def test_second_booking_after_completion(bot, state, repo):
     assert bookings[0] == first
     assert bookings[1].service_id == "coloring"
     assert bookings[1].phone == "+79991234567"
+
+
+# -- task #38: integration scenarios with rollback to previous steps ----------
+
+
+async def _to_confirming(bot, state, repo):
+    """Drive the dialog from /book up to the confirmation card."""
+    await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+    await on_service_chosen(
+        callback=make_callback("service:haircut", bot, make_message("(kb)", bot)),
+        state=state,
+        repo=repo,
+    )
+    await on_date_chosen(
+        callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
+        state=state,
+        repo=repo,
+    )
+    await on_time_chosen(
+        callback=make_callback("time:10:00", bot, make_message("(kb)", bot)),
+        state=state,
+    )
+    await on_name_entered(message=make_message("Иван", bot), state=state)
+    await on_phone_entered(
+        message=make_message("+79991234567", bot), state=state, repo=repo
+    )
+    assert await current_state(state) == BookingStates.confirming
+
+
+def _callbacks(keyboard):
+    return [btn.callback_data for row in keyboard.inline_keyboard for btn in row]
+
+
+class TestBackButtonFlow:
+    """Task #38: the "Назад" buttons roll the whole flow back and forth."""
+
+    async def test_back_and_forth_then_complete_booking(self, bot, state, repo):
+        """dates -> services -> dates -> time -> dates -> ... -> confirmation."""
+        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+        await on_service_chosen(
+            callback=make_callback("service:beard", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_date
+
+        # "Назад" on dates rolls back to the services list
+        await on_back_to_services(
+            callback=make_callback(BACK_TO_SERVICES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_service
+        assert await state.get_data() == {}
+
+        # pick another service and go on
+        await on_service_chosen(
+            callback=make_callback("service:coloring", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_date_chosen(
+            callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_time
+
+        # "Назад" on time rolls back to dates, keeping the chosen service
+        await on_back_to_dates(
+            callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_date
+        assert await state.get_data() == {"service_id": "coloring"}
+
+        # finish the flow with the rolled-back data
+        await on_date_chosen(
+            callback=make_callback("date:2026-01-11", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_time_chosen(
+            callback=make_callback("time:15:00", bot, make_message("(kb)", bot)),
+            state=state,
+        )
+        await on_name_entered(message=make_message("Иван", bot), state=state)
+        await on_phone_entered(
+            message=make_message("+79991234567", bot), state=state, repo=repo
+        )
+        await on_confirm_chosen(
+            callback=make_callback("confirm:yes", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+            bot=bot,
+        )
+
+        bookings = repo.get_bookings()
+        assert len(bookings) == 1
+        assert bookings[0].service_id == "coloring"
+        assert bookings[0].date == "2026-01-11"
+        assert bookings[0].time == "15:00"
+
+    async def test_repeated_backs_keep_the_flow_usable(self, bot, state, repo):
+        """Hammering "Назад" between services and dates stays consistent."""
+        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+        for service_id in ("haircut", "beard", "haircut"):
+            await on_service_chosen(
+                callback=make_callback(
+                    f"service:{service_id}", bot, make_message("(kb)", bot)
+                ),
+                state=state,
+                repo=repo,
+            )
+            assert await current_state(state) == BookingStates.choosing_date
+            await on_back_to_services(
+                callback=make_callback(
+                    BACK_TO_SERVICES, bot, make_message("(kb)", bot)
+                ),
+                state=state,
+                repo=repo,
+            )
+            assert await current_state(state) == BookingStates.choosing_service
+
+        # the dialog still completes normally afterwards
+        await on_service_chosen(
+            callback=make_callback("service:beard", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_date_chosen(
+            callback=make_callback("date:2026-01-12", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_time_chosen(
+            callback=make_callback("time:15:00", bot, make_message("(kb)", bot)),
+            state=state,
+        )
+        await on_name_entered(message=make_message("Иван", bot), state=state)
+        await on_phone_entered(
+            message=make_message("+79991234567", bot), state=state, repo=repo
+        )
+        await on_confirm_chosen(
+            callback=make_callback("confirm:yes", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+            bot=bot,
+        )
+        assert len(repo.get_bookings()) == 1
+        assert repo.get_bookings()[0].service_id == "beard"
+
+
+class TestBackCommandFlow:
+    """Task #38: /back rolls every state of the flow back one step."""
+
+    async def test_back_command_walks_every_state_down(self, bot, state, repo):
+        """From the deepest state /back steps back through the whole flow."""
+        await _to_confirming(bot, state, repo)
+
+        # confirming -> entering_phone
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.entering_phone
+        assert "phone" not in await state.get_data()
+
+        # entering_phone -> entering_name
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.entering_name
+        assert "имя" in bot.sent_messages()[-1].text.lower()
+
+        # entering_name -> choosing_time (slots of the saved date)
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.choosing_time
+        sent = bot.sent_messages()[-1]
+        assert "Дата: 2026-01-10" in sent.text
+        assert "time:10:00" in _callbacks(sent.reply_markup)
+
+        # choosing_time -> choosing_date
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.choosing_date
+        assert BACK_TO_SERVICES in _callbacks(bot.sent_messages()[-1].reply_markup)
+
+        # choosing_date -> choosing_service
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.choosing_service
+        assert await state.get_data() == {}
+
+        # the first step has nowhere to roll back to
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.choosing_service
+        assert "первый шаг" in bot.sent_messages()[-1].text
+
+    async def test_back_from_confirming_allows_fixing_the_phone(self, bot, state, repo):
+        """A phone rollback from the card keeps name/date and finalizes fine."""
+        await _to_confirming(bot, state, repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+        assert await current_state(state) == BookingStates.entering_phone
+
+        await on_phone_entered(
+            message=make_message("89991234567", bot), state=state, repo=repo
+        )
+        assert await current_state(state) == BookingStates.confirming
+
+        await on_confirm_chosen(
+            callback=make_callback("confirm:yes", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+            bot=bot,
+        )
+        booking = repo.get_bookings()[0]
+        assert booking.phone == "+79991234567"
+        assert booking.name == "Иван"
+        assert booking.date == "2026-01-10"
+
+    async def test_back_without_active_dialog(self, bot, state, repo):
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) is None
+        assert "/book" in bot.sent_messages()[-1].text

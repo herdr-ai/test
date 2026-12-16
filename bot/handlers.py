@@ -5,12 +5,16 @@ import os
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State
 from aiogram.methods import SendMessage
 from aiogram.types import CallbackQuery, Message
 
 from bot.keyboards import (
+    BACK_TO_DATES,
+    BACK_TO_SERVICES,
     build_dates_keyboard,
     build_services_keyboard,
+    build_slots_keyboard,
     confirm_keyboard,
     slots_keyboard,
 )
@@ -216,3 +220,128 @@ async def on_cancel_chosen(callback: CallbackQuery, state: FSMContext) -> None:
         "Запись отменена. Начните заново командой /book, если захотите записаться."
     )
     await callback.answer("Отменено")
+
+
+# -- "Назад" (back) navigation, task #38 ---------------------------------------
+
+#: FSM data keys owned by each step; they are dropped when the dialog rolls
+#: back to the given step so no stale answers survive the rollback.
+_ROLLBACK_DATA_KEYS = {
+    BookingStates.choosing_service: ("service_id", "date", "time", "name", "phone"),
+    BookingStates.choosing_date: ("date", "time", "name", "phone"),
+    BookingStates.choosing_time: ("time", "name", "phone"),
+    BookingStates.entering_name: ("name", "phone"),
+    BookingStates.entering_phone: ("phone",),
+}
+
+
+async def _rollback_data(state: FSMContext, target: State) -> None:
+    """Drop from the FSM data every key owned by ``target``'s step onward."""
+    data = await state.get_data()
+    for key in _ROLLBACK_DATA_KEYS.get(target, ()):
+        data.pop(key, None)
+    await state.set_data(data)
+
+
+def _services_step(repo: BookingRepository):
+    """Prompt text and inline keyboard of the first (services) step."""
+    return "Выберите услугу:", build_services_keyboard(repo)
+
+
+def _dates_step(repo: BookingRepository):
+    """Prompt text and inline keyboard of the dates step."""
+    return "Выберите дату:", build_dates_keyboard(repo)
+
+
+def _time_step(repo: BookingRepository, date: str):
+    """Prompt text and inline keyboard of the time-slot step for ``date``."""
+    return (
+        f"Дата: {date}\nВыберите свободное время:",
+        build_slots_keyboard(repo, date),
+    )
+
+
+@router.callback_query(BookingStates.choosing_date, F.data == BACK_TO_SERVICES)
+async def on_back_to_services(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Назад" button on the dates step: roll the FSM back to services.
+
+    The FSM state returns to ``choosing_service``, the data collected on the
+    way back is dropped and the services prompt with its keyboard is resent
+    (task #38).
+    """
+    await _rollback_data(state, BookingStates.choosing_service)
+    await state.set_state(BookingStates.choosing_service)
+    text, keyboard = _services_step(repo)
+    await callback.message.edit_text(text, reply_markup=keyboard)
+    await callback.answer("Возврат к выбору услуги")
+
+
+@router.callback_query(BookingStates.choosing_time, F.data == BACK_TO_DATES)
+async def on_back_to_dates(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Назад" button on the time step: roll the FSM back to the dates.
+
+    The FSM state returns to ``choosing_date``, the picked date/time are
+    dropped (the chosen service is kept) and the dates keyboard is resent
+    (task #38).
+    """
+    await _rollback_data(state, BookingStates.choosing_date)
+    await state.set_state(BookingStates.choosing_date)
+    text, keyboard = _dates_step(repo)
+    await callback.message.edit_text(text, reply_markup=keyboard)
+    await callback.answer("Возврат к выбору даты")
+
+
+@router.message(Command("back"))
+async def cmd_back(
+    message: Message, state: FSMContext, repo: BookingRepository
+) -> None:
+    """/back — the "Назад" command: roll the dialog one FSM step back.
+
+    Works from every state of the booking flow except the first one:
+    confirming -> entering_phone -> entering_name -> choosing_time
+    -> choosing_date -> choosing_service. The prompt text and the keyboard
+    (or the input request) of the step being returned to are resent.
+    """
+    current = await state.get_state()
+
+    if current is None:
+        await message.answer(
+            "Сейчас нет активного диалога. Начать запись можно командой /book."
+        )
+        return
+    if current == BookingStates.choosing_service:
+        await message.answer(
+            "Уже первый шаг оформления. Начать заново можно командой /book."
+        )
+        return
+
+    data = await state.get_data()
+    if current == BookingStates.choosing_date:
+        await _rollback_data(state, BookingStates.choosing_service)
+        await state.set_state(BookingStates.choosing_service)
+        text, keyboard = _services_step(repo)
+    elif current == BookingStates.choosing_time:
+        await _rollback_data(state, BookingStates.choosing_date)
+        await state.set_state(BookingStates.choosing_date)
+        text, keyboard = _dates_step(repo)
+    elif current == BookingStates.entering_name:
+        await _rollback_data(state, BookingStates.choosing_time)
+        await state.set_state(BookingStates.choosing_time)
+        text, keyboard = _time_step(repo, data["date"])
+    elif current == BookingStates.entering_phone:
+        await _rollback_data(state, BookingStates.entering_name)
+        await state.set_state(BookingStates.entering_name)
+        text, keyboard = "Укажите ваше имя:", None
+    else:  # BookingStates.confirming
+        await _rollback_data(state, BookingStates.entering_phone)
+        await state.set_state(BookingStates.entering_phone)
+        text, keyboard = "Укажите ваш телефон в формате +79991234567:", None
+
+    if keyboard is None:
+        await message.answer(text)
+    else:
+        await message.answer(text, reply_markup=keyboard)
