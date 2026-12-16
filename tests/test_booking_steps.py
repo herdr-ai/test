@@ -1,8 +1,22 @@
-"""Tests for date and time-slot selection steps (stage 3)."""
+"""Tests for date and time-slot selection steps (stage 3) and the "Назад"
+rollback handlers (task #38).
+"""
 
 from unittest.mock import MagicMock
 
-from bot.handlers import on_date_chosen, on_dates_page, on_time_chosen
+from bot.handlers import (
+    cmd_back,
+    cmd_book,
+    on_back_to_dates,
+    on_back_to_services,
+    on_date_chosen,
+    on_dates_page,
+    on_name_entered,
+    on_phone_entered,
+    on_service_chosen,
+    on_time_chosen,
+)
+from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES
 from bot.repository import BookingRepository, Service
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
@@ -11,15 +25,44 @@ from tests.conftest import current_state, make_callback, make_message
 async def _to_choosing_date(bot, state, repo):
     """Drive the FSM up to the choosing_date state."""
     message = make_message("/book", bot)
-    from bot.handlers import cmd_book
-
     await cmd_book(message=message, state=state, repo=repo)
     cb_msg = make_message("(kb)", bot)
-    from bot.handlers import on_service_chosen
-
     await on_service_chosen(
         callback=make_callback("service:haircut", bot, cb_msg), state=state, repo=repo
     )
+
+
+async def _to_choosing_time(bot, state, repo):
+    """Drive the FSM up to the choosing_time state."""
+    await _to_choosing_date(bot, state, repo)
+    cb_msg = make_message("(kb)", bot)
+    await on_date_chosen(
+        callback=make_callback("date:2026-01-10", bot, cb_msg),
+        state=state,
+        repo=repo,
+    )
+
+
+async def _to_entering_name(bot, state, repo):
+    """Drive the FSM up to the entering_name state."""
+    await _to_choosing_time(bot, state, repo)
+    cb_msg = make_message("(kb)", bot)
+    await on_time_chosen(
+        callback=make_callback("time:10:00", bot, cb_msg), state=state
+    )
+
+
+async def _to_confirming(bot, state, repo):
+    """Drive the FSM all the way to the confirmation card."""
+    await _to_entering_name(bot, state, repo)
+    await on_name_entered(message=make_message("Иван", bot), state=state)
+    await on_phone_entered(
+        message=make_message("+79991234567", bot), state=state, repo=repo
+    )
+
+
+def _callbacks(keyboard) -> list:
+    return [btn.callback_data for row in keyboard.inline_keyboard for btn in row]
 
 
 class TestDateChosen:
@@ -162,3 +205,159 @@ class TestTimeChosen:
 
         assert await current_state(state) == BookingStates.entering_name
         assert "имя" in bot.edited_messages()[-1].text.lower()
+
+
+class TestBackToServicesButton:
+    """Task #38: the "Назад" button on the dates step rolls the FSM back."""
+
+    async def test_state_rolls_back_to_services(self, bot, state, repo):
+        await _to_choosing_date(bot, state, repo)
+
+        await on_back_to_services(
+            callback=make_callback(BACK_TO_SERVICES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_service
+
+    async def test_prompt_and_services_keyboard_are_resent(self, bot, state, repo):
+        await _to_choosing_date(bot, state, repo)
+
+        await on_back_to_services(
+            callback=make_callback(BACK_TO_SERVICES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        edited = bot.edited_messages()[-1]
+        assert "Выберите услугу" in edited.text
+        # the first step has no "Назад" button of its own (task #37)
+        assert _callbacks(edited.reply_markup) == [
+            "service:haircut",
+            "service:beard",
+            "service:coloring",
+        ]
+
+    async def test_stale_booking_data_is_dropped(self, bot, state, repo):
+        await _to_choosing_time(bot, state, repo)
+        # simulate stale data left over from a deeper step
+        await state.set_state(BookingStates.choosing_date)
+
+        await on_back_to_services(
+            callback=make_callback(BACK_TO_SERVICES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await state.get_data() == {}
+
+
+class TestBackToDatesButton:
+    """Task #38: the "Назад" button on the time step rolls the FSM back."""
+
+    async def test_state_rolls_back_to_dates(self, bot, state, repo):
+        await _to_choosing_time(bot, state, repo)
+
+        await on_back_to_dates(
+            callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_date
+
+    async def test_prompt_and_dates_keyboard_are_resent(self, bot, state, repo):
+        await _to_choosing_time(bot, state, repo)
+
+        await on_back_to_dates(
+            callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        edited = bot.edited_messages()[-1]
+        assert "Выберите дату" in edited.text
+        # the dates keyboard carries its own "Назад" button (task #37)
+        assert _callbacks(edited.reply_markup) == [
+            "date:2026-01-10",
+            "date:2026-01-11",
+            "dates_page:1",
+            BACK_TO_SERVICES,
+        ]
+
+    async def test_chosen_date_and_time_are_dropped(self, bot, state, repo):
+        await _to_choosing_time(bot, state, repo)
+
+        await on_back_to_dates(
+            callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        # the picked service survives the rollback
+        assert await state.get_data() == {"service_id": "haircut"}
+
+
+class TestBackCommand:
+    """Task #38: the /back "Назад" command rolls the dialog back one step."""
+
+    async def test_back_from_choosing_date(self, bot, state, repo):
+        await _to_choosing_date(bot, state, repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.choosing_service
+        assert await state.get_data() == {}
+
+    async def test_back_from_choosing_time(self, bot, state, repo):
+        await _to_choosing_time(bot, state, repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.choosing_date
+        sent = bot.sent_messages()[-1]
+        assert "Выберите дату" in sent.text
+        assert BACK_TO_SERVICES in _callbacks(sent.reply_markup)
+
+    async def test_back_from_entering_name(self, bot, state, repo):
+        await _to_entering_name(bot, state, repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.choosing_time
+        sent = bot.sent_messages()[-1]
+        assert "Дата: 2026-01-10" in sent.text
+        assert "time:10:00" in _callbacks(sent.reply_markup)
+
+    async def test_back_from_entering_phone(self, bot, state, repo):
+        await _to_entering_name(bot, state, repo)
+        await on_name_entered(message=make_message("Иван", bot), state=state)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.entering_name
+        assert "имя" in bot.sent_messages()[-1].text.lower()
+
+    async def test_back_from_confirming_drops_phone(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.entering_phone
+        assert "phone" not in await state.get_data()
+        assert "телефон" in bot.sent_messages()[-1].text.lower()
+
+    async def test_back_on_first_step_keeps_state(self, bot, state, repo):
+        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.choosing_service
+        assert "первый шаг" in bot.last_text()
+
+    async def test_back_without_active_dialog(self, bot, state, repo):
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) is None
+        assert "/book" in bot.last_text()
