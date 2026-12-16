@@ -2,10 +2,11 @@
 
 import pytest
 
-from bot.handlers import on_name_entered, on_phone_entered
+from bot.handlers import on_cancel_input, on_name_entered, on_phone_entered
+from bot.keyboards import CANCEL_INPUT
 from bot.states import BookingStates
 from bot.validation import validate_name, validate_phone
-from tests.conftest import current_state, make_message
+from tests.conftest import current_state, make_callback, make_message
 
 
 class TestValidateName:
@@ -82,6 +83,92 @@ class TestNameStep:
         assert await current_state(state) == BookingStates.entering_name
         assert "некорректно" in bot.last_text().lower()
         assert "name" not in await state.get_data()
+
+    async def test_name_prompt_carries_cancel_button(self, bot, state):
+        """Task #40: the name step shows the "Отмена" button."""
+        from bot.handlers import on_time_chosen
+
+        await state.set_state(BookingStates.choosing_time)
+        await state.update_data(service_id="haircut", date="2026-01-10")
+        await on_time_chosen(
+            callback=make_callback("time:12:00", bot, make_message("(kb)", bot)),
+            state=state,
+        )
+
+        sent = bot.edited_messages()[-1]
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [CANCEL_INPUT]
+
+    async def test_phone_prompt_carries_cancel_button(self, bot, state):
+        """Task #40: the phone step shows the "Отмена" button."""
+        await self._setup(bot, state)
+        message = make_message("Иван", bot)
+
+        await on_name_entered(message=message, state=state)
+
+        sent = bot.sent_messages()[-1]
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [CANCEL_INPUT]
+
+
+class TestCancelInputButton:
+    """Task #40: the "Отмена" button resets the FSM on the contact steps."""
+
+    async def test_cancel_from_name_step_resets_state(self, bot, state):
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(
+            service_id="haircut", date="2026-01-10", time="12:00"
+        )
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
+
+    async def test_cancel_from_name_step_informs_user(self, bot, state):
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="haircut", date="2026-01-10")
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert "отменён" in bot.last_text()
+
+    async def test_cancel_from_phone_step_resets_state(self, bot, state):
+        await state.set_state(BookingStates.entering_phone)
+        await state.update_data(
+            service_id="haircut",
+            date="2026-01-10",
+            time="12:00",
+            name="Иван",
+        )
+
+        await on_cancel_input(
+            callback=make_callback(
+                CANCEL_INPUT, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+        )
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
 
 
 class TestPhoneStep:
