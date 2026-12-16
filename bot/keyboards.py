@@ -1,0 +1,84 @@
+"""Inline keyboard generators for the booking dialog (stages 1 and 3)."""
+
+import math
+from typing import Iterable, List
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from bot.repository import BookingRepository, Service
+
+#: How many date buttons are shown on one pagination page.
+DATES_PER_PAGE = 2
+
+#: How many time slot buttons are shown per row.
+SLOTS_PER_ROW = 3
+
+
+def services_keyboard(services: Iterable[Service]) -> InlineKeyboardMarkup:
+    """One button per service; title and price are on the button."""
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=f"{service.title} — {service.price} ₽",
+                callback_data=f"service:{service.id}",
+            )
+        ]
+        for service in services
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def dates_keyboard(
+    dates: Iterable[str],
+    page: int = 0,
+    per_page: int = DATES_PER_PAGE,
+) -> InlineKeyboardMarkup:
+    """Paginated keyboard of dates: ``per_page`` buttons plus prev/next."""
+    all_dates = sorted(dates)
+    pages = max(1, math.ceil(len(all_dates) / per_page))
+    page = min(max(page, 0), pages - 1)
+
+    rows: List[List[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=date, callback_data=f"date:{date}")]
+        for date in all_dates[page * per_page : (page + 1) * per_page]
+    ]
+
+    navigation: List[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton(text="« Назад", callback_data=f"dates_page:{page - 1}")
+        )
+    if page < pages - 1:
+        navigation.append(
+            InlineKeyboardButton(text="Вперёд »", callback_data=f"dates_page:{page + 1}")
+        )
+    if navigation:
+        rows.append(navigation)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def slots_keyboard(slots: Iterable[str]) -> InlineKeyboardMarkup:
+    """Time slot buttons laid out in rows of ``SLOTS_PER_ROW``."""
+    buttons = [
+        InlineKeyboardButton(text=slot, callback_data=f"time:{slot}")
+        for slot in slots
+    ]
+    rows: List[List[InlineKeyboardButton]] = [
+        buttons[i : i + SLOTS_PER_ROW] for i in range(0, len(buttons), SLOTS_PER_ROW)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# -- convenience builders used by handlers ------------------------------------
+
+
+def build_services_keyboard(repo: BookingRepository) -> InlineKeyboardMarkup:
+    return services_keyboard(repo.get_services())
+
+
+def build_dates_keyboard(repo: BookingRepository, page: int = 0) -> InlineKeyboardMarkup:
+    return dates_keyboard(repo.get_dates(), page=page)
+
+
+def build_slots_keyboard(repo: BookingRepository, date: str) -> InlineKeyboardMarkup:
+    return slots_keyboard(repo.get_slots(date))

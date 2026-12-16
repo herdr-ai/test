@@ -1,0 +1,134 @@
+"""Tests for contact validation and the name/phone input steps (stage 4)."""
+
+import pytest
+
+from bot.handlers import on_name_entered, on_phone_entered
+from bot.states import BookingStates
+from bot.validation import validate_name, validate_phone
+from tests.conftest import current_state, make_message
+
+
+class TestValidateName:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("Иван", "Иван"),
+            ("  Иван  ", "Иван"),
+            ("Иван-Петров", "Иван-Петров"),
+            ("Мария Клюевна", "Мария Клюевна"),
+            ("O'Brien", "O'Brien"),
+            ("John Smith", "John Smith"),
+            ("А", None),  # too short
+            ("", None),
+            ("   ", None),
+            ("Иван123", None),  # digits
+            ("12345", None),
+            ("Иван!!", None),  # punctuation
+            ("И" * 65, None),  # too long
+        ],
+    )
+    def test_name(self, raw, expected):
+        assert validate_name(raw) == expected
+
+    def test_none_input(self):
+        assert validate_name(None) is None
+
+
+class TestValidatePhone:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("+79991234567", "+79991234567"),
+            ("89991234567", "+79991234567"),
+            ("8 (999) 123-45-67", "+79991234567"),
+            ("+7 (999) 123 45 67", "+79991234567"),
+            ("9991234567", "+79991234567"),
+            ("  +79991234567  ", "+79991234567"),
+            ("12345", None),  # too short
+            ("+7999123456", None),  # 10 digits without leading code
+            ("abc9991234567", None),  # letters
+            ("+799912345678", None),  # too long
+            ("", None),
+            ("8--9991234567", "+79991234567"),  # odd separators normalized
+        ],
+    )
+    def test_phone(self, raw, expected):
+        assert validate_phone(raw) == expected
+
+    def test_none_input(self):
+        assert validate_phone(None) is None
+
+
+class TestNameStep:
+    async def _setup(self, bot, state):
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="haircut", date="2026-01-10", time="12:00")
+
+    async def test_valid_name_moves_to_phone(self, bot, state):
+        await self._setup(bot, state)
+        message = make_message("Иван", bot)
+
+        await on_name_entered(message=message, state=state)
+
+        assert await current_state(state) == BookingStates.entering_phone
+        assert (await state.get_data())["name"] == "Иван"
+
+    async def test_invalid_name_reprompted_and_state_kept(self, bot, state):
+        await self._setup(bot, state)
+        message = make_message("Иван123", bot)
+
+        await on_name_entered(message=message, state=state)
+
+        assert await current_state(state) == BookingStates.entering_name
+        assert "некорректно" in bot.last_text().lower()
+        assert "name" not in await state.get_data()
+
+
+class TestPhoneStep:
+    async def _setup(self, bot, state, repo):
+        await state.set_state(BookingStates.entering_phone)
+        await state.update_data(
+            service_id="haircut",
+            date="2026-01-10",
+            time="12:00",
+            name="Иван",
+        )
+
+    async def test_valid_phone_finalizes_booking(self, bot, state, repo):
+        await self._setup(bot, state, repo)
+        message = make_message("8 (999) 123-45-67", bot)
+
+        await on_phone_entered(message=message, state=state, repo=repo)
+
+        bookings = repo.get_bookings()
+        assert len(bookings) == 1
+        booking = bookings[0]
+        assert booking.service_id == "haircut"
+        assert booking.date == "2026-01-10"
+        assert booking.time == "12:00"
+        assert booking.name == "Иван"
+        assert booking.phone == "+79991234567"
+        assert booking.price == 1500
+
+    async def test_booking_summary_sent_and_fsm_reset(self, bot, state, repo):
+        await self._setup(bot, state, repo)
+        message = make_message("+79991234567", bot)
+
+        await on_phone_entered(message=message, state=state, repo=repo)
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
+        text = bot.last_text()
+        assert "Готово" in text
+        assert "+79991234567" in text
+        assert "Стрижка" in text
+
+    async def test_invalid_phone_reprompted(self, bot, state, repo):
+        await self._setup(bot, state, repo)
+        message = make_message("12345", bot)
+
+        await on_phone_entered(message=message, state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.entering_phone
+        assert "некорректен" in bot.last_text().lower()
+        assert repo.get_bookings() == []
