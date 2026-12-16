@@ -14,11 +14,13 @@ from bot.keyboards import (
     BACK_TO_DATES,
     BACK_TO_SERVICES,
     CANCEL_INPUT,
+    START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_keyboard,
     confirm_keyboard,
+    main_menu_keyboard,
     slots_keyboard,
 )
 from bot.repository import Booking, BookingRepository
@@ -50,12 +52,34 @@ def _admin_chat_id() -> str:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
-    """/start: reset any unfinished dialog and greet the user."""
+    """/start: reset any unfinished dialog and greet the user.
+
+    Task #41: the greeting comes with the main menu keyboard whose
+    "Записаться" button starts the booking flow instead of the textual
+    "отправьте /book" instruction.
+    """
     await state.clear()
     await message.answer(
-        "Здравствуйте! Я бот записи в барбершоп.\n"
-        "Отправьте /book, чтобы записаться на визит."
+        "Здравствуйте! Я бот записи в барбершоп.",
+        reply_markup=main_menu_keyboard(),
     )
+
+
+@router.callback_query(F.data == START_BOOK)
+async def on_start_book(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Записаться" button on the main menu: start the booking flow.
+
+    Works from any state (including none): the dialog is reset and the
+    services list with its keyboard is shown (task #41).
+    """
+    await state.clear()
+    await state.set_state(BookingStates.choosing_service)
+    await callback.message.edit_text(
+        "Выберите услугу:", reply_markup=build_services_keyboard(repo)
+    )
+    await callback.answer()
 
 
 @router.message(Command("book"))

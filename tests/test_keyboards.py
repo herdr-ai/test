@@ -4,11 +4,13 @@ from bot.keyboards import (
     CANCEL_INPUT,
     DATES_PER_PAGE,
     SLOTS_PER_ROW,
+    START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_keyboard,
     dates_keyboard,
+    main_menu_keyboard,
     services_keyboard,
     slots_keyboard,
 )
@@ -209,3 +211,20 @@ class TestCancelKeyboard:
     def test_cancel_button_text_is_cancel(self):
         kb = cancel_keyboard()
         assert kb.inline_keyboard[0][0].text == "Отмена"
+
+
+class TestMainMenuKeyboard:
+    """Task #41: the main menu offers the primary action as a button."""
+
+    def test_book_button_present(self):
+        kb = main_menu_keyboard()
+        assert any("Записаться" in t for t in _texts(kb))
+
+    def test_book_button_callback_data(self):
+        kb = main_menu_keyboard()
+        assert kb.inline_keyboard[0][0].callback_data == START_BOOK
+
+    def test_main_menu_has_single_row_with_one_button(self):
+        kb = main_menu_keyboard()
+        assert len(kb.inline_keyboard) == 1
+        assert len(kb.inline_keyboard[0]) == 1

@@ -1,6 +1,7 @@
-"""Tests for /start, /book and the service-selection callback (stage 2)."""
+"""Tests for /start, /book, the main menu button and the service callback."""
 
-from bot.handlers import cmd_book, cmd_start, on_service_chosen
+from bot.handlers import cmd_book, cmd_start, on_service_chosen, on_start_book
+from bot.keyboards import START_BOOK
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
@@ -15,6 +16,27 @@ class TestStartCommand:
         assert await current_state(state) is None
         assert "барбершоп" in bot.last_text()
         assert len(bot.sent_messages()) == 1
+
+    async def test_start_sends_main_menu_keyboard(self, bot, state):
+        # Task #41: the greeting comes with the "Записаться" button instead
+        # of the textual "отправьте /book" instruction.
+        message = make_message("/start", bot)
+
+        await cmd_start(message=message, state=state)
+
+        sent = bot.sent_messages()[-1]
+        assert sent.reply_markup is not None
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [START_BOOK]
+        texts = [
+            btn.text for row in sent.reply_markup.inline_keyboard for btn in row
+        ]
+        assert any("Записаться" in t for t in texts)
+        assert "/book" not in sent.text
 
     async def test_start_without_previous_state(self, bot, state):
         message = make_message("/start", bot)
@@ -58,6 +80,51 @@ class TestBookCommand:
             for btn in row
         ]
         assert callbacks == ["service:haircut", "service:beard", "service:coloring"]
+
+
+class TestStartBookButton:
+    """Task #41: the "Записаться" main menu button starts the booking flow."""
+
+    async def _press(self, bot, state, repo):
+        message = make_message("/start", bot)
+        await cmd_start(message=message, state=state)
+        callback = make_callback(START_BOOK, bot, make_message("(menu)", bot))
+        await on_start_book(callback=callback, state=state, repo=repo)
+        return callback
+
+    async def test_button_sets_choosing_service_state(self, bot, state, repo):
+        await self._press(bot, state, repo)
+        assert await current_state(state) == BookingStates.choosing_service
+
+    async def test_button_shows_services_keyboard(self, bot, state, repo):
+        await self._press(bot, state, repo)
+        edited = bot.edited_messages()[-1]
+        assert edited.reply_markup is not None
+        callbacks = [
+            btn.callback_data
+            for row in edited.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == ["service:haircut", "service:beard", "service:coloring"]
+
+    async def test_button_answered(self, bot, state, repo):
+        from aiogram.methods import AnswerCallbackQuery
+
+        callback = await self._press(bot, state, repo)
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers
+        assert callback.id == "q1"
+
+    async def test_button_resets_previous_dialog(self, bot, state, repo):
+        # Pressing the button from an unfinished dialog restarts it cleanly.
+        message = make_message("/book", bot)
+        await cmd_book(message=message, state=state, repo=repo)
+        await state.update_data(service_id="beard", date="2026-01-10")
+
+        await self._press(bot, state, repo)
+
+        assert await state.get_data() == {}
+        assert await current_state(state) == BookingStates.choosing_service
 
 
 class TestServiceChosen:

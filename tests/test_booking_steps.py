@@ -15,18 +15,22 @@ from bot.handlers import (
     on_name_entered,
     on_phone_entered,
     on_service_chosen,
+    on_start_book,
     on_time_chosen,
 )
-from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES, CANCEL_INPUT
+from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES, CANCEL_INPUT, START_BOOK
 from bot.repository import BookingRepository, Service
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
 
 async def _to_choosing_date(bot, state, repo):
-    """Drive the FSM up to the choosing_date state."""
-    message = make_message("/book", bot)
-    await cmd_book(message=message, state=state, repo=repo)
+    """Drive the FSM up to the choosing_date state via the buttons (task #41)."""
+    await on_start_book(
+        callback=make_callback(START_BOOK, bot, make_message("(menu)", bot)),
+        state=state,
+        repo=repo,
+    )
     cb_msg = make_message("(kb)", bot)
     await on_service_chosen(
         callback=make_callback("service:haircut", bot, cb_msg), state=state, repo=repo
