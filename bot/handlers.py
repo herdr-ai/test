@@ -4,6 +4,7 @@ import os
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
+from aiogram.filters.state import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State
 from aiogram.methods import SendMessage
@@ -233,7 +234,7 @@ async def on_cancel_chosen(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(
-    BookingStates.entering_name, BookingStates.entering_phone,
+    StateFilter(BookingStates.entering_name, BookingStates.entering_phone),
     F.data == CANCEL_INPUT,
 )
 async def on_cancel_input(callback: CallbackQuery, state: FSMContext) -> None:

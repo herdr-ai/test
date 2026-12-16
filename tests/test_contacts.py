@@ -171,6 +171,55 @@ class TestCancelInputButton:
         assert await state.get_data() == {}
 
 
+class TestCancelHandlerRegistration:
+    """Task #40 rework: the cancel handler must be registered via StateFilter
+    covering both contact input states, not as two AND-ed positional states."""
+
+    @staticmethod
+    def _registered_state_filter():
+        from aiogram.filters.state import StateFilter
+
+        from bot.handlers import router
+
+        for handler in router.observers["callback_query"].handlers:
+            if handler.callback is on_cancel_input:
+                for fo in handler.filters:
+                    if isinstance(fo.callback, StateFilter):
+                        return fo.callback
+        return None
+
+    def test_handler_is_registered_on_the_router(self):
+        assert self._registered_state_filter() is not None
+
+    def test_filter_is_a_state_filter(self):
+        from aiogram.filters.state import StateFilter
+
+        assert isinstance(self._registered_state_filter(), StateFilter)
+
+    def test_filter_covers_name_state(self):
+        assert BookingStates.entering_name in self._registered_state_filter().states
+
+    def test_filter_covers_phone_state(self):
+        assert BookingStates.entering_phone in self._registered_state_filter().states
+
+    def test_filter_does_not_use_two_and_ed_states(self):
+        """Two positional states in a decorator would create an AND condition;
+        a single StateFilter must be used instead (review remark)."""
+        from aiogram.filters.state import StateFilter
+
+        from bot.handlers import router
+
+        filters = [
+            fo.callback
+            for handler in router.observers["callback_query"].handlers
+            if handler.callback is on_cancel_input
+            for fo in handler.filters
+        ]
+        state_filters = [f for f in filters if isinstance(f, StateFilter)]
+        assert len(state_filters) == 1
+        assert len(state_filters[0].states) == 2
+
+
 class TestPhoneStep:
     async def _setup(self, bot, state, repo):
         await state.set_state(BookingStates.entering_phone)
