@@ -105,6 +105,17 @@ class BookingRepository:
             if booking.user_id == user_id and booking.status == "confirmed"
         ]
 
+    # -- counting user bookings (task #47) ---------------------------------------
+    def count_user_bookings(self, user_id: int) -> int:
+        """Number of active bookings of the given user (task #47).
+
+        A booking counts as active under the same rule as
+        :meth:`get_user_bookings`: its status is ``"confirmed"``.
+        Bookings of other users and non-active records are not counted.
+        Returns ``0`` when the user has no bookings.
+        """
+        return len(self.get_user_bookings(user_id))
+
     # -- cancelling bookings (task #45) -----------------------------------------
     def cancel_booking(self, booking_id: int, user_id: int) -> bool:
         """Cancel the user's active booking, returning the result (task #45).

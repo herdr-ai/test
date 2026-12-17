@@ -104,45 +104,49 @@ class TestBookCommand:
 class TestHelpCommand:
     """Task #43: /help lists the available commands."""
 
-    async def test_help_lists_all_commands(self, bot, state):
+    async def test_help_lists_all_commands(self, bot, state, repo):
         message = make_message("/help", bot)
 
-        await cmd_help(message=message)
+        await cmd_help(message=message, repo=repo)
 
         text = bot.last_text()
         for command in ("/start", "/book", "/my_bookings", "/back", "/help"):
             assert command in text
 
-    async def test_help_mentions_my_bookings(self, bot, state):
+    async def test_help_mentions_my_bookings(self, bot, state, repo):
         message = make_message("/help", bot)
 
-        await cmd_help(message=message)
+        await cmd_help(message=message, repo=repo)
 
         assert "/my_bookings" in bot.last_text()
 
-    async def test_help_sends_exactly_one_message(self, bot, state):
+    async def test_help_sends_exactly_one_message(self, bot, state, repo):
         message = make_message("/help", bot)
 
-        await cmd_help(message=message)
+        await cmd_help(message=message, repo=repo)
 
         assert len(bot.sent_messages()) == 1
-        assert bot.last_text() == HELP_TEXT
+        # Task #47: the answer starts with the commands list and carries
+        # the active bookings count (0 on a repository without bookings).
+        text = bot.last_text()
+        assert text.startswith(HELP_TEXT)
+        assert "Активных броней: 0" in text
 
-    async def test_help_does_not_touch_fsm_state(self, bot, state):
+    async def test_help_does_not_touch_fsm_state(self, bot, state, repo):
         # An unfinished booking must survive the help request.
         await state.set_state(BookingStates.entering_name)
         await state.update_data(service_id="haircut", date="2026-01-10")
         message = make_message("/help", bot)
 
-        await cmd_help(message=message)
+        await cmd_help(message=message, repo=repo)
 
         assert await current_state(state) == BookingStates.entering_name
         assert await state.get_data() == {"service_id": "haircut", "date": "2026-01-10"}
 
-    async def test_help_works_without_previous_state(self, bot, state):
+    async def test_help_works_without_previous_state(self, bot, state, repo):
         message = make_message("/help", bot)
 
-        await cmd_help(message=message)
+        await cmd_help(message=message, repo=repo)
 
         assert await current_state(state) is None
         assert "/book" in bot.last_text()
@@ -300,21 +304,22 @@ class TestReplyKeyboardButtons:
         assert await current_state(state) == BookingStates.entering_name
         assert await state.get_data() == {"service_id": "beard"}
 
-    async def test_help_button_sends_help_text(self, bot, state):
+    async def test_help_button_sends_help_text(self, bot, state, repo):
         message = make_message(REPLY_HELP_TEXT, bot)
 
-        await on_reply_help(message=message)
+        await on_reply_help(message=message, repo=repo)
 
-        assert bot.last_text() == HELP_TEXT
+        assert bot.last_text().startswith(HELP_TEXT)
+        assert "Активных броней: 0" in bot.last_text()
         assert len(bot.sent_messages()) == 1
 
-    async def test_help_button_does_not_touch_fsm(self, bot, state):
+    async def test_help_button_does_not_touch_fsm(self, bot, state, repo):
         # An unfinished booking must survive pressing the help button.
         await state.set_state(BookingStates.entering_name)
         await state.update_data(service_id="haircut", date="2026-01-10")
         message = make_message(REPLY_HELP_TEXT, bot)
 
-        await on_reply_help(message=message)
+        await on_reply_help(message=message, repo=repo)
 
         assert await current_state(state) == BookingStates.entering_name
         assert await state.get_data() == {"service_id": "haircut", "date": "2026-01-10"}

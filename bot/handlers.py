@@ -123,15 +123,44 @@ HELP_TEXT = (
     "/help — эта справка"
 )
 
+#: Short description of the booking scenario shown by /help (task #47).
+HELP_SCENARIO_TEXT = (
+    "Как записаться:\n"
+    "1. /book — выберите услугу\n"
+    "2. выберите дату и свободное время\n"
+    "3. укажите имя и телефон\n"
+    "4. подтвердите запись на экране проверки\n"
+    "Готовую запись можно отменить в /my_bookings."
+)
+
+
+def build_help_text(active_bookings: int) -> str:
+    """Full /help answer: commands, scenario and the active bookings count.
+
+    Task #47: the commands list (task #43) is extended with a short
+    description of the booking scenario and with the number of the
+    user's active bookings counted via
+    ``repo.count_user_bookings``.
+    """
+    return (
+        f"{HELP_TEXT}\n\n"
+        f"{HELP_SCENARIO_TEXT}\n\n"
+        f"Активных броней: {active_bookings}"
+    )
+
 
 @router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
-    """/help: list the commands available to the user (task #43).
+async def cmd_help(message: Message, repo: BookingRepository) -> None:
+    """/help: commands, booking scenario and the bookings count (task #43, #47).
 
     Works from any state of the dialog (including none) and does not
-    touch the FSM context, so an unfinished booking is not lost.
+    touch the FSM context, so an unfinished booking is not lost. Task
+    #47: the answer also contains the number of the user's active
+    bookings, counted through ``repo.count_user_bookings``.
     """
-    await message.answer(HELP_TEXT)
+    user_id = message.from_user.id if message.from_user else None
+    active = repo.count_user_bookings(user_id) if user_id is not None else 0
+    await message.answer(build_help_text(active))
 
 
 @router.message(Command("book"))
@@ -205,13 +234,13 @@ async def on_reply_bookings(message: Message, repo: BookingRepository) -> None:
 
 
 @router.message(F.text == REPLY_HELP_TEXT)
-async def on_reply_help(message: Message) -> None:
+async def on_reply_help(message: Message, repo: BookingRepository) -> None:
     """"Помощь" button of the Reply keyboard: show the help text.
 
     Delegates to the /help handler; the FSM context is left untouched
-    (task #46).
+    (task #46, task #47: the answer carries the bookings count too).
     """
-    await cmd_help(message=message)
+    await cmd_help(message=message, repo=repo)
 
 
 @router.callback_query(
