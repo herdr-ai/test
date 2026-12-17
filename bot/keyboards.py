@@ -5,7 +5,7 @@ from typing import Iterable, List
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.repository import BookingRepository, Service
+from bot.repository import Booking, BookingRepository, Service
 
 #: How many date buttons are shown on one pagination page.
 DATES_PER_PAGE = 2
@@ -21,6 +21,10 @@ BACK_TO_DATES = "back:dates"
 
 #: Callback data of the "Отмена" button on the contact input steps (task #40).
 CANCEL_INPUT = "cancel:input"
+
+#: Callback data prefix of the cancel buttons on the bookings list
+#: (task #45): ``cancel_booking:<booking_id>`` per booking.
+CANCEL_BOOKING_PREFIX = "cancel_booking:"
 
 #: Callback data of the "Записаться" button on the main menu (task #41).
 START_BOOK = "start:book"
@@ -139,6 +143,30 @@ def cancel_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="Отмена", callback_data=CANCEL_INPUT)]
         ]
     )
+
+
+def cancel_bookings_keyboard(bookings: Iterable[Booking]) -> InlineKeyboardMarkup:
+    """One "cancel" button per booking for the bookings list (task #45).
+
+    Every button carries ``cancel_booking:<booking_id>`` as its callback
+    data so the handler can cancel exactly the pressed record; the button
+    text names the service, date and time of the booking. Bookings that
+    were not saved yet (no ``booking_id``) are skipped.
+    """
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"❌ Отменить: {booking.service_title} — "
+                    f"{booking.date} {booking.time}"
+                ),
+                callback_data=f"{CANCEL_BOOKING_PREFIX}{booking.booking_id}",
+            )
+        ]
+        for booking in bookings
+        if booking.booking_id is not None
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def slots_keyboard(slots: Iterable[str]) -> InlineKeyboardMarkup:
