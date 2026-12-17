@@ -13,12 +13,14 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.keyboards import (
     BACK_TO_DATES,
     BACK_TO_SERVICES,
+    CANCEL_BOOKING_PREFIX,
     CANCEL_INPUT,
     EDIT_FIELD_PREFIX,
     START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
+    cancel_bookings_keyboard,
     cancel_keyboard,
     confirm_keyboard,
     main_menu_keyboard,
@@ -144,7 +146,8 @@ async def cmd_my_bookings(message: Message, repo: BookingRepository) -> None:
     Works from any state of the dialog (including none) and does not touch
     the FSM context, so an unfinished booking is not lost. The old
     ``/mybookings`` spelling is kept as an alias. When the user has no
-    active bookings, a notification is sent instead of the list.
+    active bookings, a notification is sent instead of the list. Task
+    #45: every listed booking is offered with its "cancel" button.
     """
     user_id = message.from_user.id if message.from_user else None
     bookings = repo.get_user_bookings(user_id) if user_id is not None else []
@@ -161,7 +164,10 @@ async def cmd_my_bookings(message: Message, repo: BookingRepository) -> None:
         f"   {booking.date} в {booking.time}"
         for index, booking in enumerate(bookings, start=1)
     ]
-    await message.answer("Ваши активные записи:\n" + "\n".join(lines))
+    await message.answer(
+        "Ваши активные записи:\n" + "\n".join(lines),
+        reply_markup=cancel_bookings_keyboard(bookings),
+    )
 
 
 @router.callback_query(
@@ -337,6 +343,41 @@ async def on_cancel_input(callback: CallbackQuery, state: FSMContext) -> None:
         "Ввод отменён. Начните заново командой /book, если захотите записаться."
     )
     await callback.answer("Отменено")
+
+
+# -- Cancel of a saved booking from the bookings list, task #45 ----------------
+
+
+@router.callback_query(F.data.startswith(CANCEL_BOOKING_PREFIX))
+async def on_cancel_booking(callback: CallbackQuery, repo: BookingRepository) -> None:
+    """"Отменить" button on a booking: cancel it through the repository.
+
+    The booking id is taken from the callback data
+    (``cancel_booking:<booking_id>``) and passed to
+    ``repo.cancel_booking`` together with the caller's user id, so the
+    status is only changed for the user's own active booking. The user is
+    notified of the result in either case (task #45). Works from any FSM
+    state, like the /my_bookings command whose list the buttons belong to.
+    """
+    raw_id = callback.data.split(":", 1)[1]
+    user_id = callback.from_user.id if callback.from_user else None
+    try:
+        booking_id: int | None = int(raw_id)
+    except ValueError:
+        booking_id = None
+
+    cancelled = (
+        booking_id is not None
+        and user_id is not None
+        and repo.cancel_booking(booking_id, user_id)
+    )
+    if cancelled:
+        await callback.message.edit_text("Запись отменена.")
+        await callback.answer("Запись отменена")
+    else:
+        await callback.answer(
+            "Запись не найдена или уже неактивна", show_alert=True
+        )
 
 
 # -- "Назад" (back) navigation, task #38 ---------------------------------------

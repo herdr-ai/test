@@ -1,7 +1,10 @@
 """Repository with services, free time slots and saved bookings (stage 3)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional
+
+#: Status of a booking that its owner has cancelled (task #45).
+CANCELLED_STATUS = "cancelled"
 
 
 @dataclass(frozen=True)
@@ -17,10 +20,14 @@ class Service:
 class Booking:
     """A finalized booking record.
 
-    ``status`` is ``"pending"`` while the booking is being composed and
-    ``"confirmed"`` once the client has confirmed it (task #36).
+    ``status`` is ``"pending"`` while the booking is being composed,
+    ``"confirmed"`` once the client has confirmed it (task #36) and
+    ``"cancelled"`` after the owner has cancelled it (task #45).
     ``user_id`` identifies the client the booking belongs to so the
     personal bookings list (``get_user_bookings``, task #44) can be built.
+    ``booking_id`` is the identifier assigned by the repository when the
+    booking is saved (``save_booking``, task #45); it is excluded from
+    equality so booking records keep comparing by their content.
     """
 
     service_id: str
@@ -32,6 +39,7 @@ class Booking:
     phone: str
     user_id: Optional[int] = None
     status: str = "pending"
+    booking_id: Optional[int] = field(default=None, compare=False)
 
 
 class BookingRepository:
@@ -41,6 +49,7 @@ class BookingRepository:
         self._services: Dict[str, Service] = {}
         self._slots: Dict[str, List[str]] = {}
         self._bookings: List[Booking] = []
+        self._next_booking_id: int = 1
 
     # -- services -----------------------------------------------------------
     def add_service(self, service: Service) -> None:
@@ -67,8 +76,17 @@ class BookingRepository:
         return list(self._slots.get(date, []))
 
     # -- bookings ---------------------------------------------------------------
-    def save_booking(self, booking: Booking) -> None:
-        self._bookings.append(booking)
+    def save_booking(self, booking: Booking) -> int:
+        """Save the booking and return its unique ``booking_id`` (task #45).
+
+        The stored record is a copy of ``booking`` carrying the assigned
+        ``booking_id``; the id is what the cancel buttons (task #45) and
+        :meth:`cancel_booking` use to address the record.
+        """
+        booking_id = self._next_booking_id
+        self._next_booking_id += 1
+        self._bookings.append(replace(booking, booking_id=booking_id))
+        return booking_id
 
     def get_bookings(self) -> List[Booking]:
         return list(self._bookings)
@@ -86,6 +104,27 @@ class BookingRepository:
             for booking in self._bookings
             if booking.user_id == user_id and booking.status == "confirmed"
         ]
+
+    # -- cancelling bookings (task #45) -----------------------------------------
+    def cancel_booking(self, booking_id: int, user_id: int) -> bool:
+        """Cancel the user's active booking, returning the result (task #45).
+
+        The booking is switched to ``"cancelled"`` only when ``booking_id``
+        and ``user_id`` both match a stored booking whose status is still
+        ``"confirmed"`` (an active booking, as in ``get_user_bookings``).
+        Returns ``True`` when the status was changed and ``False`` when
+        nothing matched (unknown id, somebody else's booking or an
+        inactive record); stored records are left untouched then.
+        """
+        for index, booking in enumerate(self._bookings):
+            if (
+                booking.booking_id == booking_id
+                and booking.user_id == user_id
+                and booking.status == "confirmed"
+            ):
+                self._bookings[index] = replace(booking, status=CANCELLED_STATUS)
+                return True
+        return False
 
 
 def build_default_repository() -> BookingRepository:
