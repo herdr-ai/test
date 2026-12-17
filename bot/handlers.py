@@ -8,12 +8,13 @@ from aiogram.filters.state import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State
 from aiogram.methods import SendMessage
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bot.keyboards import (
     BACK_TO_DATES,
     BACK_TO_SERVICES,
     CANCEL_INPUT,
+    EDIT_FIELD_PREFIX,
     START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
@@ -48,6 +49,30 @@ def _booking_details(service, date: str, time: str, name: str, phone: str) -> st
 def _admin_chat_id() -> str:
     """Chat id of the administrator chat (empty string if not configured)."""
     return os.environ.get("ADMIN_CHAT_ID", "").strip()
+
+
+async def _redisplay_confirmation(
+    message: Message,
+    state: FSMContext,
+    repo: BookingRepository,
+    keyboard: InlineKeyboardMarkup | None = None,
+) -> None:
+    """Re-render the confirmation card from the current FSM data (task #42).
+
+    Used both after the phone step and after a field has been edited: the
+    FSM returns to ``confirming`` and every previously filled booking field
+    is taken from the context, so nothing is lost on the way back.
+    """
+    data = await state.get_data()
+    service = repo.get_service(data["service_id"])
+    details = _booking_details(
+        service, data["date"], data["time"], data["name"], data["phone"]
+    )
+    await state.set_state(BookingStates.confirming)
+    await message.answer(
+        f"Проверьте данные записи:\n{details}",
+        reply_markup=keyboard or confirm_keyboard(),
+    )
 
 
 @router.message(CommandStart())
@@ -190,16 +215,7 @@ async def on_phone_entered(
         return
 
     await state.update_data(phone=phone)
-    data = await state.get_data()
-    service = repo.get_service(data["service_id"])
-    details = _booking_details(
-        service, data["date"], data["time"], data["name"], phone
-    )
-    await state.set_state(BookingStates.confirming)
-    await message.answer(
-        f"Проверьте данные записи:\n{details}",
-        reply_markup=confirm_keyboard(),
-    )
+    await _redisplay_confirmation(message, state, repo)
 
 
 @router.callback_query(
@@ -400,3 +416,170 @@ async def cmd_back(
         await message.answer(text)
     else:
         await message.answer(text, reply_markup=keyboard)
+
+
+# -- Field editing from the confirmation card, task #42 ------------------------
+
+#: Mapping of the "edit:" callback field name to the FSM substate that
+#: re-opens the corresponding input step (task #42).
+_EDIT_TARGET_STATES = {
+    "service": BookingStates.editing_service,
+    "date": BookingStates.editing_date,
+    "time": BookingStates.editing_time,
+    "name": BookingStates.editing_name,
+    "phone": BookingStates.editing_phone,
+}
+
+
+@router.callback_query(
+    BookingStates.confirming, F.data.startswith(EDIT_FIELD_PREFIX)
+)
+async def on_edit_field(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Изменить" button on the confirmation card: re-open a field (task #42).
+
+    The dialog rolls back to the input step of the chosen parameter only:
+    all previously collected booking data stays in the FSM context (there
+    is no data rollback here, unlike the "Назад" navigation of task #38),
+    so returning to the confirmation card loses nothing.
+    """
+    field = callback.data.split(":", 1)[1]
+    target = _EDIT_TARGET_STATES.get(field)
+    if target is None:
+        await callback.answer("Неизвестное поле", show_alert=True)
+        return
+
+    data = await state.get_data()
+    if field == "service":
+        text, keyboard = "Выберите услугу:", build_services_keyboard(repo)
+    elif field == "date":
+        text, keyboard = "Выберите дату:", build_dates_keyboard(repo)
+    elif field == "time":
+        text = f"Дата: {data['date']}\nВыберите свободное время:"
+        keyboard = build_slots_keyboard(repo, data["date"])
+    elif field == "name":
+        text, keyboard = "Укажите новое имя:", None
+    else:  # field == "phone"
+        text, keyboard = (
+            "Укажите новый телефон в формате +79991234567:",
+            None,
+        )
+
+    await state.set_state(target)
+    if keyboard is None:
+        await callback.message.edit_text(text)
+    else:
+        await callback.message.edit_text(text, reply_markup=keyboard)
+    await callback.answer("Выберите новое значение")
+
+
+@router.callback_query(
+    BookingStates.editing_service, F.data.startswith("service:")
+)
+async def on_service_chosen_edit(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """New service chosen while editing: save it and re-show the card."""
+    service_id = callback.data.split(":", 1)[1]
+    service = repo.get_service(service_id)
+    if service is None:
+        await callback.answer("Такой услуги нет", show_alert=True)
+        return
+    await state.update_data(service_id=service.id)
+    await _redisplay_confirmation(callback.message, state, repo)
+    await callback.answer("Услуга обновлена")
+
+
+@router.callback_query(
+    BookingStates.editing_date, F.data.startswith("dates_page:")
+)
+async def on_dates_page_edit(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Pagination of the dates keyboard while editing the date (task #42)."""
+    page = int(callback.data.split(":", 1)[1])
+    await callback.message.edit_text(
+        "Выберите дату:", reply_markup=build_dates_keyboard(repo, page=page)
+    )
+    await callback.answer()
+
+
+@router.callback_query(
+    BookingStates.editing_date, F.data.startswith("date:")
+)
+async def on_date_chosen_edit(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """New date chosen while editing: save it and re-show the card.
+
+    The other fields (including the time) are kept in the context; the
+    client may edit the time separately if the old slot does not fit.
+    """
+    date = callback.data.split(":", 1)[1]
+    await state.update_data(date=date)
+    await _redisplay_confirmation(callback.message, state, repo)
+    await callback.answer("Дата обновлена")
+
+
+@router.callback_query(
+    BookingStates.editing_time, F.data.startswith("time:")
+)
+async def on_time_chosen_edit(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """New time slot chosen while editing: save it and re-show the card."""
+    time_slot = callback.data.split(":", 1)[1]
+    await state.update_data(time=time_slot)
+    await _redisplay_confirmation(callback.message, state, repo)
+    await callback.answer("Время обновлено")
+
+
+@router.message(BookingStates.editing_name)
+async def on_name_edited(message: Message, state: FSMContext, repo: BookingRepository) -> None:
+    """New name entered while editing: validate, save and re-show the card.
+
+    An invalid name re-asks without touching the stored data (task #42).
+    """
+    name = validate_name(message.text or "")
+    if name is None:
+        await message.answer(
+            "Имя некорректно. Введите имя буквами, "
+            "от 2 до 64 символов (без цифр):"
+        )
+        return
+    await state.update_data(name=name)
+    await _redisplay_confirmation(message, state, repo)
+
+
+@router.message(BookingStates.editing_phone)
+async def on_phone_edited(message: Message, state: FSMContext, repo: BookingRepository) -> None:
+    """New phone entered while editing: validate, save and re-show the card.
+
+    An invalid phone re-asks without touching the stored data (task #42).
+    """
+    phone = validate_phone(message.text or "")
+    if phone is None:
+        await message.answer(
+            "Телефон некорректен. Введите номер в формате +79991234567:"
+        )
+        return
+    await state.update_data(phone=phone)
+    await _redisplay_confirmation(message, state, repo)
+
+
+@router.callback_query(
+    StateFilter(BookingStates.editing_date, BookingStates.editing_time),
+    F.data.in_([BACK_TO_SERVICES, BACK_TO_DATES]),
+)
+async def on_back_from_edit(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Назад" pressed while editing date/time: back to the card (task #42).
+
+    The date/time keyboards carry the "Назад" buttons of the original
+    steps; in edit mode they simply return to the confirmation card
+    without dropping any data.
+    """
+    await _redisplay_confirmation(callback.message, state, repo)
+    await callback.answer("Возврат к подтверждению")

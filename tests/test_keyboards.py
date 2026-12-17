@@ -3,12 +3,20 @@
 from bot.keyboards import (
     CANCEL_INPUT,
     DATES_PER_PAGE,
+    EDITABLE_FIELDS,
+    EDIT_DATE,
+    EDIT_FIELD_PREFIX,
+    EDIT_NAME,
+    EDIT_PHONE,
+    EDIT_SERVICE,
+    EDIT_TIME,
     SLOTS_PER_ROW,
     START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_keyboard,
+    confirm_keyboard,
     dates_keyboard,
     main_menu_keyboard,
     services_keyboard,
@@ -211,6 +219,55 @@ class TestCancelKeyboard:
     def test_cancel_button_text_is_cancel(self):
         kb = cancel_keyboard()
         assert kb.inline_keyboard[0][0].text == "Отмена"
+
+
+class TestConfirmKeyboardEditButtons:
+    """Task #42: the confirmation card offers an edit button per field."""
+
+    def test_confirm_cancel_row_is_kept_first(self):
+        kb = confirm_keyboard()
+        first_row = kb.inline_keyboard[0]
+        assert [btn.text for btn in first_row] == ["Подтвердить", "Отменить"]
+        assert [btn.callback_data for btn in first_row] == [
+            "confirm:yes",
+            "confirm:cancel",
+        ]
+
+    def test_every_editable_field_has_a_button(self):
+        kb = confirm_keyboard()
+        callbacks = _callbacks(kb)
+        for edit_callback in EDITABLE_FIELDS:
+            assert edit_callback in callbacks
+
+    def test_edit_buttons_use_the_edit_prefix(self):
+        kb = confirm_keyboard()
+        edit_callbacks = [
+            c for c in _callbacks(kb) if c.startswith(EDIT_FIELD_PREFIX)
+        ]
+        assert sorted(edit_callbacks) == sorted(EDITABLE_FIELDS)
+
+    def test_edit_button_callbacks_match_the_fields(self):
+        kb = confirm_keyboard()
+        callbacks = _callbacks(kb)
+        assert EDIT_SERVICE in callbacks
+        assert EDIT_DATE in callbacks
+        assert EDIT_TIME in callbacks
+        assert EDIT_NAME in callbacks
+        assert EDIT_PHONE in callbacks
+
+    def test_edit_buttons_name_the_fields(self):
+        kb = confirm_keyboard()
+        texts = _texts(kb)
+        assert any("Услуга" in t for t in texts)
+        assert any("Дата" in t for t in texts)
+        assert any("Время" in t for t in texts)
+        assert any("Имя" in t for t in texts)
+        assert any("Телефон" in t for t in texts)
+
+    def test_layout_confirm_row_plus_two_edit_rows(self):
+        kb = confirm_keyboard()
+        # row 1: confirm/cancel, row 2: service/date/time, row 3: name/phone
+        assert [len(row) for row in kb.inline_keyboard] == [2, 3, 2]
 
 
 class TestMainMenuKeyboard:

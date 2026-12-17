@@ -25,6 +25,21 @@ CANCEL_INPUT = "cancel:input"
 #: Callback data of the "Записаться" button on the main menu (task #41).
 START_BOOK = "start:book"
 
+#: Callback data prefix of the field edit buttons on the confirmation card
+#: (task #42).
+EDIT_FIELD_PREFIX = "edit:"
+
+#: Callback data of the "edit field" buttons on the confirmation card
+#: (task #42): one per bookable parameter.
+EDIT_SERVICE = "edit:service"
+EDIT_DATE = "edit:date"
+EDIT_TIME = "edit:time"
+EDIT_NAME = "edit:name"
+EDIT_PHONE = "edit:phone"
+
+#: All field edit buttons of the confirmation card (task #42).
+EDITABLE_FIELDS = (EDIT_SERVICE, EDIT_DATE, EDIT_TIME, EDIT_NAME, EDIT_PHONE)
+
 
 def _back_button(callback_data: str) -> InlineKeyboardButton:
     """The shared "Назад" button used on steps after the first one (task #37)."""
@@ -90,13 +105,28 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
 
 
 def confirm_keyboard() -> InlineKeyboardMarkup:
-    """Confirm/cancel buttons of the booking confirmation card (task #36)."""
+    """Buttons of the booking confirmation card (task #36 + task #42).
+
+    The first row keeps the "Подтвердить"/"Отменить" buttons; the rows
+    below add an inline button per editable booking parameter (service,
+    date, time, name, phone) so the client can go back to the corresponding
+    input step before the final confirmation (task #42).
+    """
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="Подтвердить", callback_data="confirm:yes"),
                 InlineKeyboardButton(text="Отменить", callback_data="confirm:cancel"),
-            ]
+            ],
+            [
+                InlineKeyboardButton(text="✏️ Услуга", callback_data=EDIT_SERVICE),
+                InlineKeyboardButton(text="📅 Дата", callback_data=EDIT_DATE),
+                InlineKeyboardButton(text="🕒 Время", callback_data=EDIT_TIME),
+            ],
+            [
+                InlineKeyboardButton(text="✏️ Имя", callback_data=EDIT_NAME),
+                InlineKeyboardButton(text="📞 Телефон", callback_data=EDIT_PHONE),
+            ],
         ]
     )
 
