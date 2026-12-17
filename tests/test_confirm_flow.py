@@ -10,15 +10,31 @@ from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 
 from bot.handlers import (
     on_start_book,
+    on_back_from_edit,
     on_cancel_chosen,
     on_confirm_chosen,
     on_date_chosen,
+    on_date_chosen_edit,
+    on_edit_field,
+    on_name_edited,
     on_name_entered,
+    on_phone_edited,
     on_phone_entered,
     on_service_chosen,
+    on_service_chosen_edit,
     on_time_chosen,
+    on_time_chosen_edit,
 )
-from bot.keyboards import START_BOOK, confirm_keyboard
+from bot.keyboards import (
+    BACK_TO_DATES,
+    EDIT_DATE,
+    EDIT_NAME,
+    EDIT_PHONE,
+    EDIT_SERVICE,
+    EDIT_TIME,
+    START_BOOK,
+    confirm_keyboard,
+)
 from bot.repository import Booking
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
@@ -56,8 +72,11 @@ class TestConfirmKeyboard:
         kb = confirm_keyboard()
         texts = [btn.text for row in kb.inline_keyboard for btn in row]
         callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
-        assert texts == ["Подтвердить", "Отменить"]
-        assert callbacks == ["confirm:yes", "confirm:cancel"]
+        # task #42: the confirm/cancel row is kept, edit buttons are added
+        assert "Подтвердить" in texts
+        assert "Отменить" in texts
+        assert "confirm:yes" in callbacks
+        assert "confirm:cancel" in callbacks
 
 
 class TestConfirmationCard:
@@ -75,7 +94,16 @@ class TestConfirmationCard:
             for row in card.reply_markup.inline_keyboard
             for btn in row
         ]
-        assert callbacks == ["confirm:yes", "confirm:cancel"]
+        # task #42: confirm/cancel plus one edit button per booking field
+        assert callbacks == [
+            "confirm:yes",
+            "confirm:cancel",
+            EDIT_SERVICE,
+            EDIT_DATE,
+            EDIT_TIME,
+            EDIT_NAME,
+            EDIT_PHONE,
+        ]
 
 
 class TestConfirmChosen:
@@ -219,3 +247,227 @@ class TestCancelChosen:
         )
 
         assert await current_state(state) == BookingStates.choosing_service
+
+
+def _callbacks(keyboard) -> list:
+    return [btn.callback_data for row in keyboard.inline_keyboard for btn in row]
+
+
+class TestEditFieldFlow:
+    """Task #42: changing booking fields before the final confirmation.
+
+    Integration tests: from the confirmation card the client rolls back to
+    a single field, re-enters it and lands back on the updated card without
+    losing the previously filled data.
+    """
+
+    async def _press_edit(self, bot, state, repo, field: str):
+        await on_edit_field(
+            callback=make_callback(f"edit:{field}", bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+    async def test_edit_date_rolls_back_keeping_all_data(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        before = await state.get_data()
+
+        await self._press_edit(bot, state, repo, "date")
+
+        assert await current_state(state) == BookingStates.editing_date
+        edited = bot.edited_messages()[-1]
+        assert "Выберите дату" in edited.text
+        assert any(c.startswith("date:") for c in _callbacks(edited.reply_markup))
+        after = await state.get_data()
+        assert after == before  # nothing is lost on the way back
+
+    async def test_edit_name_asks_for_new_name_keeping_data(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        before = await state.get_data()
+
+        await self._press_edit(bot, state, repo, "name")
+
+        assert await current_state(state) == BookingStates.editing_name
+        assert "новое имя" in bot.edited_messages()[-1].text
+        assert await state.get_data() == before
+
+    async def test_change_date_updates_card_and_keeps_other_fields(
+        self, bot, state, repo
+    ):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "date")
+
+        await on_date_chosen_edit(
+            callback=make_callback("date:2026-01-11", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        data = await state.get_data()
+        assert data["date"] == "2026-01-11"
+        # previously filled fields survive the edit
+        assert data["service_id"] == "haircut"
+        assert data["time"] == "10:00"
+        assert data["name"] == "Иван"
+        assert data["phone"] == "+79991234567"
+        card = bot.sent_messages()[-1]
+        assert "2026-01-11" in card.text
+        assert "10:00" in card.text
+        assert "Иван" in card.text
+        assert "+79991234567" in card.text
+        assert repo.get_bookings() == []  # still nothing saved
+
+    async def test_change_name_updates_card_and_keeps_phone(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "name")
+
+        await on_name_edited(
+            message=make_message("Мария", bot), state=state, repo=repo
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        data = await state.get_data()
+        assert data["name"] == "Мария"
+        assert data["phone"] == "+79991234567"
+        card = bot.sent_messages()[-1]
+        assert "Мария" in card.text
+        assert "Иван" not in card.text
+
+    async def test_invalid_new_name_keeps_editing_state_and_old_data(
+        self, bot, state, repo
+    ):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "name")
+
+        await on_name_edited(
+            message=make_message("Иван123", bot), state=state, repo=repo
+        )
+
+        assert await current_state(state) == BookingStates.editing_name
+        assert (await state.get_data())["name"] == "Иван"  # old value kept
+        assert "некорректно" in bot.sent_messages()[-1].text.lower()
+
+    async def test_change_phone_updates_card_and_keeps_name(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "phone")
+
+        await on_phone_edited(
+            message=make_message("8 (999) 000-11-22", bot), state=state, repo=repo
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        data = await state.get_data()
+        assert data["phone"] == "+79990001122"
+        assert data["name"] == "Иван"
+        card = bot.sent_messages()[-1]
+        assert "+79990001122" in card.text
+
+    async def test_invalid_new_phone_keeps_editing_state(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "phone")
+
+        await on_phone_edited(
+            message=make_message("не телефон", bot), state=state, repo=repo
+        )
+
+        assert await current_state(state) == BookingStates.editing_phone
+        assert (await state.get_data())["phone"] == "+79991234567"
+
+    async def test_change_time_uses_slots_of_the_saved_date(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "time")
+
+        assert await current_state(state) == BookingStates.editing_time
+        edited = bot.edited_messages()[-1]
+        assert "2026-01-10" in edited.text  # the saved date is kept
+        assert "time:12:00" in _callbacks(edited.reply_markup)
+
+        await on_time_chosen_edit(
+            callback=make_callback("time:12:00", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        assert (await state.get_data())["time"] == "12:00"
+        assert "12:00" in bot.sent_messages()[-1].text
+
+    async def test_change_service_updates_card_and_keeps_rest(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "service")
+
+        assert await current_state(state) == BookingStates.editing_service
+        assert "service:beard" in _callbacks(bot.edited_messages()[-1].reply_markup)
+
+        await on_service_chosen_edit(
+            callback=make_callback("service:beard", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        data = await state.get_data()
+        assert data["service_id"] == "beard"
+        assert data["date"] == "2026-01-10"
+        assert data["time"] == "10:00"
+        assert data["name"] == "Иван"
+        assert data["phone"] == "+79991234567"
+        card = bot.sent_messages()[-1]
+        assert "Бритьё бороды" in card.text
+        assert "800 ₽" in card.text
+
+    async def test_back_from_editing_returns_to_card_without_losing_data(
+        self, bot, state, repo
+    ):
+        await _to_confirming(bot, state, repo)
+        before = await state.get_data()
+        await self._press_edit(bot, state, repo, "time")
+
+        await on_back_from_edit(
+            callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        assert await state.get_data() == before
+        assert "Проверьте данные записи" in bot.sent_messages()[-1].text
+
+    async def test_unknown_edit_field_is_rejected(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+
+        await on_edit_field(
+            callback=make_callback("edit:unknown", bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers[-1].show_alert is True
+
+    async def test_confirmed_booking_uses_updated_fields(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await self._press_edit(bot, state, repo, "date")
+        await on_date_chosen_edit(
+            callback=make_callback("date:2026-01-11", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        await on_confirm_chosen(
+            callback=make_callback("confirm:yes", bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+            bot=bot,
+        )
+
+        bookings = repo.get_bookings()
+        assert len(bookings) == 1
+        saved = bookings[0]
+        assert saved.date == "2026-01-11"
+        assert saved.time == "10:00"
+        assert saved.name == "Иван"
+        assert saved.phone == "+79991234567"
+        assert saved.status == "confirmed"

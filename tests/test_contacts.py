@@ -249,7 +249,10 @@ class TestPhoneStep:
             for row in sent.reply_markup.inline_keyboard
             for btn in row
         ]
-        assert callbacks == ["confirm:yes", "confirm:cancel"]
+        # task #42: the card also carries the field edit buttons
+        assert callbacks[:2] == ["confirm:yes", "confirm:cancel"]
+        assert all(c.startswith("edit:") for c in callbacks[2:])
+        assert len(callbacks) == 7
 
     async def test_confirmation_card_lists_all_details(self, bot, state, repo):
         await self._setup(bot, state, repo)
