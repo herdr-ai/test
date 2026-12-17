@@ -16,6 +16,9 @@ from bot.keyboards import (
     CANCEL_BOOKING_PREFIX,
     CANCEL_INPUT,
     EDIT_FIELD_PREFIX,
+    REPLY_BOOKINGS_TEXT,
+    REPLY_BOOK_TEXT,
+    REPLY_HELP_TEXT,
     START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
@@ -23,7 +26,7 @@ from bot.keyboards import (
     cancel_bookings_keyboard,
     cancel_keyboard,
     confirm_keyboard,
-    main_menu_keyboard,
+    main_menu_reply_keyboard,
     slots_keyboard,
 )
 from bot.repository import Booking, BookingRepository
@@ -81,14 +84,15 @@ async def _redisplay_confirmation(
 async def cmd_start(message: Message, state: FSMContext) -> None:
     """/start: reset any unfinished dialog and greet the user.
 
-    Task #41: the greeting comes with the main menu keyboard whose
-    "Записаться" button starts the booking flow instead of the textual
-    "отправьте /book" instruction.
+    Task #46: the greeting comes with the Reply main-menu keyboard whose
+    "Записаться"/"Мои записи"/"Помощь" buttons trigger the corresponding
+    text handlers, replacing the inline keyboard of task #41.
     """
     await state.clear()
     await message.answer(
-        "Здравствуйте! Я бот записи в барбершоп.",
-        reply_markup=main_menu_keyboard(),
+        "Здравствуйте! Я бот записи в барбершоп.\n"
+        "Выберите действие на клавиатуре под сообщением.",
+        reply_markup=main_menu_reply_keyboard(),
     )
 
 
@@ -168,6 +172,46 @@ async def cmd_my_bookings(message: Message, repo: BookingRepository) -> None:
         "Ваши активные записи:\n" + "\n".join(lines),
         reply_markup=cancel_bookings_keyboard(bookings),
     )
+
+
+# -- Reply-keyboard buttons of the main menu, task #46 -------------------------
+
+
+@router.message(F.text == REPLY_BOOK_TEXT)
+async def on_reply_book(
+    message: Message, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Записаться" button of the Reply keyboard: start the booking flow.
+
+    Registered before the FSM state handlers, so it works from any state:
+    the dialog is reset and the services list with its keyboard is shown
+    (task #46).
+    """
+    await state.clear()
+    await state.set_state(BookingStates.choosing_service)
+    await message.answer(
+        "Выберите услугу:", reply_markup=build_services_keyboard(repo)
+    )
+
+
+@router.message(F.text == REPLY_BOOKINGS_TEXT)
+async def on_reply_bookings(message: Message, repo: BookingRepository) -> None:
+    """"Мои записи" button of the Reply keyboard: list the user's bookings.
+
+    Delegates to the /my_bookings handler so both entry points share the
+    same output and neither of them touches the FSM context (task #46).
+    """
+    await cmd_my_bookings(message=message, repo=repo)
+
+
+@router.message(F.text == REPLY_HELP_TEXT)
+async def on_reply_help(message: Message) -> None:
+    """"Помощь" button of the Reply keyboard: show the help text.
+
+    Delegates to the /help handler; the FSM context is left untouched
+    (task #46).
+    """
+    await cmd_help(message=message)
 
 
 @router.callback_query(
