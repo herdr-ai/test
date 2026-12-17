@@ -100,15 +100,15 @@ class TestHelpCommand:
         await cmd_help(message=message)
 
         text = bot.last_text()
-        for command in ("/start", "/book", "/mybookings", "/back", "/help"):
+        for command in ("/start", "/book", "/my_bookings", "/back", "/help"):
             assert command in text
 
-    async def test_help_mentions_mybookings(self, bot, state):
+    async def test_help_mentions_my_bookings(self, bot, state):
         message = make_message("/help", bot)
 
         await cmd_help(message=message)
 
-        assert "/mybookings" in bot.last_text()
+        assert "/my_bookings" in bot.last_text()
 
     async def test_help_sends_exactly_one_message(self, bot, state):
         message = make_message("/help", bot)
