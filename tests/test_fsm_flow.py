@@ -10,10 +10,10 @@ from bot.handlers import (
     on_back_to_dates,
     on_back_to_services,
     on_booking_master_chosen,
+    on_calendar_date,
+    on_calendar_month,
     on_confirm_chosen,
-    on_date_chosen,
     on_date_chosen_edit,
-    on_dates_page,
     on_edit_field,
     on_name_entered,
     on_phone_entered,
@@ -67,14 +67,28 @@ class FullBookingCycle:
         )
         assert await current_state(state) == BookingStates.choosing_date
 
-        # 4. paginate to the second page and choose a date there
-        await on_dates_page(
-            callback=make_callback("dates_page:1", bot, make_message("(kb)", bot)),
+        # 4. task #58: flip the calendar to the next month and back, then
+        #    pick a date on the calendar itself
+        await on_calendar_month(
+            callback=make_callback(
+                "cal:month:2026:2", bot, make_message("(kb)", bot)
+            ),
+            state=state,
             repo=repo,
         )
         assert await current_state(state) == BookingStates.choosing_date
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-12", bot, make_message("(kb)", bot)),
+        await on_calendar_month(
+            callback=make_callback(
+                "cal:month:2026:1", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_date
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-11", bot, make_message("(kb)", bot)
+            ),
             state=state,
             repo=repo,
         )
@@ -82,7 +96,7 @@ class FullBookingCycle:
 
         # 5. choose a time
         await on_time_chosen(
-            callback=make_callback("time:15:00", bot, make_message("(kb)", bot)),
+            callback=make_callback("time:10:00", bot, make_message("(kb)", bot)),
             state=state,
         )
         assert await current_state(state) == BookingStates.entering_name
@@ -127,8 +141,8 @@ async def test_full_cycle(bot, state, repo):
     assert booking.service_id == "beard"
     assert booking.service_title == "Бритьё бороды"
     assert booking.price == 800
-    assert booking.date == "2026-01-12"
-    assert booking.time == "15:00"
+    assert booking.date == "2026-01-11"
+    assert booking.time == "10:00"
     assert booking.name == "Иван"
     assert booking.phone == "+79991234567"
     assert booking.status == "confirmed"
@@ -193,8 +207,10 @@ async def test_second_booking_after_completion(bot, state, repo):
         state=state,
         repo=repo,
     )
-    await on_date_chosen(
-        callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
+    await on_calendar_date(
+        callback=make_callback(
+            "cal:date:2026-01-10", bot, make_message("(kb)", bot)
+        ),
         state=state,
         repo=repo,
     )
@@ -239,8 +255,10 @@ async def _to_confirming(bot, state, repo):
         state=state,
         repo=repo,
     )
-    await on_date_chosen(
-        callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
+    await on_calendar_date(
+        callback=make_callback(
+            "cal:date:2026-01-10", bot, make_message("(kb)", bot)
+        ),
         state=state,
         repo=repo,
     )
@@ -294,8 +312,10 @@ class TestBackButtonFlow:
             state=state,
             repo=repo,
         )
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-10", bot, make_message("(kb)", bot)
+            ),
             state=state,
             repo=repo,
         )
@@ -315,13 +335,15 @@ class TestBackButtonFlow:
         }
 
         # finish the flow with the rolled-back data
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-11", bot, make_message("(kb)", bot)),
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-11", bot, make_message("(kb)", bot)
+            ),
             state=state,
             repo=repo,
         )
         await on_time_chosen(
-            callback=make_callback("time:15:00", bot, make_message("(kb)", bot)),
+            callback=make_callback("time:14:00", bot, make_message("(kb)", bot)),
             state=state,
         )
         await on_name_entered(message=make_message("Иван", bot), state=state)
@@ -339,7 +361,7 @@ class TestBackButtonFlow:
         assert len(bookings) == 1
         assert bookings[0].service_id == "coloring"
         assert bookings[0].date == "2026-01-11"
-        assert bookings[0].time == "15:00"
+        assert bookings[0].time == "14:00"
         assert bookings[0].master_id == "semen"
 
     async def test_repeated_backs_keep_the_flow_usable(self, bot, state, repo):
@@ -375,13 +397,15 @@ class TestBackButtonFlow:
             state=state,
             repo=repo,
         )
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-12", bot, make_message("(kb)", bot)),
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-12", bot, make_message("(kb)", bot)
+            ),
             state=state,
             repo=repo,
         )
         await on_time_chosen(
-            callback=make_callback("time:15:00", bot, make_message("(kb)", bot)),
+            callback=make_callback("time:18:00", bot, make_message("(kb)", bot)),
             state=state,
         )
         await on_name_entered(message=make_message("Иван", bot), state=state)
@@ -577,3 +601,112 @@ class TestBackCommandFlow:
 
         assert await current_state(state) is None
         assert "/book" in bot.sent_messages()[-1].text
+
+
+class TestCalendarFlow:
+    """Task #58: the inline calendar drives the date step of the FSM."""
+
+    async def _to_choosing_date(self, bot, state, repo):
+        """Drive the dialog to the dates step (calendar is shown there)."""
+        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+        await on_service_chosen(
+            callback=make_callback("service:haircut", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_booking_master_chosen(
+            callback=make_callback("master:ivan", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+    async def test_master_chosen_renders_the_calendar(self, bot, state, repo):
+        await self._to_choosing_date(bot, state, repo)
+
+        assert await current_state(state) == BookingStates.choosing_date
+        keyboard = bot.edited_messages()[-1].reply_markup
+        texts = [btn.text for row in keyboard.inline_keyboard for btn in row]
+        # January 2026 holds Иван's earliest bookable date
+        assert "Январь 2026" in texts
+        assert "cal:date:2026-01-10" in _callbacks(keyboard)
+
+    async def test_date_pick_saves_state_and_moves_to_time(self, bot, state, repo):
+        await self._to_choosing_date(bot, state, repo)
+
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-10", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_time
+        data = await state.get_data()
+        assert data["date"] == "2026-01-10"
+        assert data["master_id"] == "ivan"
+        # the master's own free slots are offered on the time step
+        callbacks = _callbacks(bot.edited_messages()[-1].reply_markup)
+        assert "time:10:00" in callbacks
+        assert "time:14:00" in callbacks
+
+    async def test_month_navigation_keeps_state_and_master(self, bot, state, repo):
+        await self._to_choosing_date(bot, state, repo)
+
+        await on_calendar_month(
+            callback=make_callback(
+                "cal:month:2026:3", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_date
+        assert await state.get_data() == {
+            "service_id": "haircut",
+            "master_id": "ivan",
+        }
+        texts = [
+            btn.text
+            for row in bot.edited_messages()[-1].reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert "Март 2026" in texts
+
+    async def test_unbookable_date_keeps_the_dialog_on_the_calendar(
+        self, bot, state, repo
+    ):
+        """2026-01-13 is not in the master's schedule: the press is ignored."""
+        await self._to_choosing_date(bot, state, repo)
+
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-13", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_date
+        assert "date" not in await state.get_data()
+
+    async def test_back_to_dates_re_renders_the_calendar(self, bot, state, repo):
+        await self._to_choosing_date(bot, state, repo)
+        await on_calendar_date(
+            callback=make_callback(
+                "cal:date:2026-01-10", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        await on_back_to_dates(
+            callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_date
+        callbacks = _callbacks(bot.edited_messages()[-1].reply_markup)
+        assert "cal:date:2026-01-10" in callbacks
+        assert BACK_TO_SERVICES in callbacks

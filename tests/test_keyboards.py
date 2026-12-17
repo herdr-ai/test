@@ -1,5 +1,7 @@
 """Unit tests for the keyboard generators (stage 1 + reply menu, task #46)."""
 
+from datetime import date
+
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -10,6 +12,10 @@ from aiogram.types import (
 from bot.keyboards import (
     BACK_TO_CONFIRM,
     BACK_TO_SERVICES,
+    CAL_DATE_PREFIX,
+    CAL_MONTH_PREFIX,
+    CALENDAR_MONTH_NAMES,
+    CALENDAR_WEEKDAYS,
     CANCEL_INPUT,
     DATES_PER_PAGE,
     EDITABLE_FIELDS,
@@ -30,7 +36,9 @@ from bot.keyboards import (
     build_service_masters_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
+    calendar_keyboard,
     cancel_keyboard,
+    master_bookable_dates,
     confirm_keyboard,
     dates_keyboard,
     edit_field_keyboard,
@@ -40,7 +48,7 @@ from bot.keyboards import (
     share_contact_reply_keyboard,
     slots_keyboard,
 )
-from bot.repository import Master, Service, build_default_repository
+from bot.repository import BookingRepository, Master, Service, build_default_repository
 
 
 def _callbacks(keyboard):
@@ -464,3 +472,206 @@ class TestMainMenuReplyKeyboard:
     def test_one_button_per_row(self):
         kb = main_menu_reply_keyboard()
         assert all(len(row) == 1 for row in kb.keyboard)
+
+
+class TestMasterBookableDates:
+    """Task #58: the bookable-date filter behind the inline calendar."""
+
+    TODAY = date(2026, 1, 9)
+
+    def test_returns_future_working_dates_with_slots(self):
+        repo = build_default_repository()
+        # Иван works 2026-01-10/11/12 in the demo schedule, all with slots
+        assert master_bookable_dates(repo, "ivan", today=self.TODAY) == [
+            "2026-01-10",
+            "2026-01-11",
+            "2026-01-12",
+        ]
+
+    def test_past_dates_are_excluded(self):
+        repo = build_default_repository()
+        assert master_bookable_dates(repo, "ivan", today=date(2026, 1, 11)) == [
+            "2026-01-11",
+            "2026-01-12",
+        ]
+
+    def test_today_itself_is_bookable(self):
+        repo = build_default_repository()
+        assert "2026-01-10" in master_bookable_dates(
+            repo, "ivan", today=date(2026, 1, 10)
+        )
+
+    def test_working_dates_without_slots_are_excluded(self):
+        repo = build_default_repository()
+        repo.add_master_date("ivan", "2026-01-13")  # created but empty
+        assert "2026-01-13" not in master_bookable_dates(
+            repo, "ivan", today=self.TODAY
+        )
+
+    def test_another_masters_schedule_is_not_used(self):
+        repo = build_default_repository()
+        # Семён has no slots on 2026-01-12 while Иван does
+        assert master_bookable_dates(repo, "semen", today=self.TODAY) == [
+            "2026-01-10",
+            "2026-01-11",
+        ]
+
+    def test_unknown_master_has_no_bookable_dates(self):
+        repo = build_default_repository()
+        assert master_bookable_dates(repo, "nobody", today=self.TODAY) == []
+
+
+class TestCalendarKeyboard:
+    """Task #58: the inline month calendar of the master's working dates."""
+
+    TODAY = date(2026, 1, 9)
+
+    def _kb(self, repo=None, master_id="ivan", **kwargs):
+        repo = repo if repo is not None else build_default_repository()
+        kwargs.setdefault("today", self.TODAY)
+        return calendar_keyboard(repo, master_id, **kwargs)
+
+    def test_returns_inline_keyboard_markup(self):
+        assert isinstance(self._kb(), InlineKeyboardMarkup)
+
+    def test_header_row_shows_month_name_and_year(self):
+        kb = self._kb()
+        header_texts = [btn.text for btn in kb.inline_keyboard[0]]
+        assert any("Январь 2026" == t for t in header_texts)
+
+    def test_header_follows_the_requested_month(self):
+        kb = self._kb(month=date(2026, 2, 1))
+        header_texts = [btn.text for btn in kb.inline_keyboard[0]]
+        assert "Февраль 2026" in header_texts
+        assert CALENDAR_MONTH_NAMES[2] == "Февраль"
+
+    def test_weekday_row_is_second_and_not_clickable(self):
+        kb = self._kb()
+        weekday_row = kb.inline_keyboard[1]
+        assert [btn.text for btn in weekday_row] == list(CALENDAR_WEEKDAYS)
+        assert all(btn.callback_data is None for btn in weekday_row)
+
+    def test_header_button_is_not_clickable(self):
+        kb = self._kb()
+        assert all(btn.callback_data is None for btn in kb.inline_keyboard[0]
+                   if btn.text.startswith(tuple(CALENDAR_MONTH_NAMES[1:])))
+
+    def test_week_rows_have_seven_columns(self):
+        kb = self._kb()
+        week_rows = kb.inline_keyboard[2:-1]  # skip header/weekdays/back
+        assert week_rows
+        assert all(len(row) == 7 for row in week_rows)
+
+    def test_all_days_of_the_month_are_rendered(self):
+        kb = self._kb(month=date(2026, 1, 1))
+        day_texts = [btn.text for row in kb.inline_keyboard[2:-1] for btn in row]
+        for day in range(1, 32):  # January has 31 days
+            assert str(day) in day_texts
+
+    def test_february_grid_renders_28_days(self):
+        kb = self._kb(month=date(2026, 2, 1))  # 2026 is not a leap year
+        day_texts = [btn.text for row in kb.inline_keyboard[2:-1] for btn in row]
+        assert "28" in day_texts
+        assert "29" not in day_texts
+
+    def test_bookable_dates_are_clickable(self):
+        kb = self._kb()
+        date_callbacks = [
+            c for c in _callbacks(kb) if c and c.startswith(f"{CAL_DATE_PREFIX}:")
+        ]
+        assert date_callbacks == [
+            f"{CAL_DATE_PREFIX}:2026-01-10",
+            f"{CAL_DATE_PREFIX}:2026-01-11",
+            f"{CAL_DATE_PREFIX}:2026-01-12",
+        ]
+
+    def test_past_dates_are_not_clickable(self):
+        kb = self._kb(today=date(2026, 1, 11))
+        callbacks = _callbacks(kb)
+        assert f"{CAL_DATE_PREFIX}:2026-01-10" not in callbacks
+        assert f"{CAL_DATE_PREFIX}:2026-01-11" in callbacks
+
+    def test_non_working_dates_are_not_clickable(self):
+        kb = self._kb()
+        callbacks = _callbacks(kb)
+        # Иван works only 10-12 January; the rest of the month is blocked
+        assert f"{CAL_DATE_PREFIX}:2026-01-13" not in callbacks
+        assert f"{CAL_DATE_PREFIX}:2026-01-31" not in callbacks
+        assert f"{CAL_DATE_PREFIX}:2026-01-05" not in callbacks
+
+    def test_working_date_without_slots_is_not_clickable(self):
+        repo = build_default_repository()
+        repo.add_master_date("ivan", "2026-01-13")  # working day, no slots
+        kb = self._kb(repo=repo)
+        assert f"{CAL_DATE_PREFIX}:2026-01-13" not in _callbacks(kb)
+
+    def test_blocked_days_are_rendered_as_plain_buttons(self):
+        kb = self._kb()
+        day_buttons = [
+            btn
+            for row in kb.inline_keyboard[2:-1]
+            for btn in row
+            if btn.text.isdigit()
+        ]
+        assert day_buttons  # the grid still shows every day
+        blocked = [btn for btn in day_buttons if btn.callback_data is None]
+        assert blocked  # ... but most of them are not clickable
+
+    def test_month_navigation_buttons_use_the_cal_prefix(self):
+        kb = self._kb()
+        nav = [c for c in _callbacks(kb) if c and c.startswith(f"{CAL_MONTH_PREFIX}:")]
+        assert nav == [f"{CAL_MONTH_PREFIX}:2026:2"]  # only "forward" on the
+        # current month: there is nothing bookable in the past
+
+    def test_prev_button_appears_for_later_months(self):
+        kb = self._kb(month=date(2026, 3, 1))
+        nav = [c for c in _callbacks(kb) if c and c.startswith(f"{CAL_MONTH_PREFIX}:")]
+        assert nav == [f"{CAL_MONTH_PREFIX}:2026:2", f"{CAL_MONTH_PREFIX}:2026:4"]
+
+    def test_navigation_wraps_the_year(self):
+        kb = self._kb(month=date(2026, 12, 1))
+        nav = [c for c in _callbacks(kb) if c and c.startswith(f"{CAL_MONTH_PREFIX}:")]
+        assert f"{CAL_MONTH_PREFIX}:2027:1" in nav  # next year
+        assert f"{CAL_MONTH_PREFIX}:2026:11" in nav
+
+        kb = self._kb(month=date(2027, 1, 1))
+        nav = [c for c in _callbacks(kb) if c and c.startswith(f"{CAL_MONTH_PREFIX}:")]
+        assert f"{CAL_MONTH_PREFIX}:2026:12" in nav  # previous December
+
+    def test_empty_month_still_renders_the_grid(self):
+        kb = self._kb(month=date(2026, 2, 1))  # nothing bookable in February
+        callbacks = _callbacks(kb)
+        assert not any(
+            c and c.startswith(f"{CAL_DATE_PREFIX}:") for c in callbacks
+        )
+        assert f"{CAL_MONTH_PREFIX}:2026:1" in callbacks  # prev is offered
+
+    def test_default_month_is_the_earliest_bookable_one(self):
+        kb = self._kb()  # month=None
+        header_texts = [btn.text for btn in kb.inline_keyboard[0]]
+        assert "Январь 2026" in header_texts
+
+    def test_default_month_falls_back_to_the_current_one(self):
+        repo = BookingRepository()
+        repo.add_master(Master("ivan", "Иван"))  # no schedule at all
+        kb = calendar_keyboard(repo, "ivan", today=self.TODAY)
+        header_texts = [btn.text for btn in kb.inline_keyboard[0]]
+        assert "Январь 2026" in header_texts
+
+    def test_back_button_closes_the_calendar(self):
+        kb = self._kb()
+        last_row = kb.inline_keyboard[-1]
+        assert len(last_row) == 1
+        assert last_row[0].text == "Назад"
+        assert last_row[0].callback_data == BACK_TO_SERVICES
+
+    def test_clickable_dates_match_the_bookable_filter(self):
+        repo = build_default_repository()
+        kb = self._kb(repo=repo)
+        bookable = master_bookable_dates(repo, "ivan", today=self.TODAY)
+        date_callbacks = [
+            c.removeprefix(f"{CAL_DATE_PREFIX}:")
+            for c in _callbacks(kb)
+            if c and c.startswith(f"{CAL_DATE_PREFIX}:")
+        ]
+        assert date_callbacks == bookable

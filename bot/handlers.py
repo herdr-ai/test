@@ -21,6 +21,8 @@ from bot.keyboards import (
     BACK_TO_CONFIRM,
     BACK_TO_DATES,
     BACK_TO_SERVICES,
+    CAL_DATE_PREFIX,
+    CAL_MONTH_PREFIX,
     CANCEL_BOOKING_PREFIX,
     CANCEL_INPUT,
     EDIT_FIELD_PREFIX,
@@ -43,11 +45,13 @@ from bot.keyboards import (
     build_service_masters_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
+    calendar_keyboard,
     cancel_bookings_keyboard,
     cancel_keyboard,
     confirm_keyboard,
     edit_field_keyboard,
     main_menu_reply_keyboard,
+    master_bookable_dates,
     share_contact_reply_keyboard,
     slots_keyboard,
 )
@@ -86,6 +90,16 @@ def _booking_details(
 def _admin_chat_id() -> str:
     """Chat id of the administrator chat (empty string if not configured)."""
     return os.environ.get("ADMIN_CHAT_ID", "").strip()
+
+
+def _today() -> _date:
+    """The date the inline calendar treats as "now" (task #58).
+
+    Wrapped in a function so the cutoff between past and bookable days is
+    injectable: the tests pin it to a fixed date instead of relying on the
+    day the suite happens to run on.
+    """
+    return _date.today()
 
 
 async def _redisplay_confirmation(
@@ -350,39 +364,79 @@ async def on_booking_master_chosen(
     await state.set_state(BookingStates.choosing_date)
     await callback.message.edit_text(
         f"Мастер: {repo.get_master_name(master_id)}\nВыберите дату:",
-        reply_markup=build_dates_keyboard(repo),
+        # task #58: the dates step is an inline calendar filtered by the
+        # picked master's bookable working dates
+        reply_markup=calendar_keyboard(repo, master_id, today=_today()),
     )
     await callback.answer()
 
 
 @router.callback_query(
-    BookingStates.choosing_date, F.data.startswith("dates_page:")
+    BookingStates.choosing_date, F.data.startswith(CAL_MONTH_PREFIX)
 )
-async def on_dates_page(callback: CallbackQuery, repo: BookingRepository) -> None:
-    """Pagination of the dates keyboard."""
-    page = int(callback.data.split(":", 1)[1])
-    await callback.message.edit_text(
-        "Выберите дату:", reply_markup=build_dates_keyboard(repo, page=page)
-    )
-    await callback.answer()
-
-
-@router.callback_query(
-    BookingStates.choosing_date, F.data.startswith("date:")
-)
-async def on_date_chosen(
+async def on_calendar_month(
     callback: CallbackQuery, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """Fetch free slots for the date from the repository and show them."""
-    date = callback.data.split(":", 1)[1]
-    slots = repo.get_slots(date)
-    if not slots:
+    """Month navigation button of the inline calendar (task #58).
+
+    ``cal:month:<year>:<month>`` re-renders the calendar for the requested
+    month: the message is edited in place with the new month grid, while
+    the FSM state and all collected booking data stay untouched. A broken
+    or out-of-range payload is rejected with an alert.
+    """
+    parts = callback.data.removeprefix(f"{CAL_MONTH_PREFIX}:").split(":")
+    try:
+        year, month = int(parts[0]), int(parts[1])
+        if not 1 <= month <= 12:
+            raise ValueError(month)
+        first_of_month = _date(year, month, 1)
+    except (IndexError, ValueError):
+        await callback.answer("Не удалось переключить месяц", show_alert=True)
+        return
+    data = await state.get_data()
+    master_id = data.get("master_id")
+    master_name = repo.get_master_name(master_id)
+    text = (
+        f"Мастер: {master_name}\nВыберите дату:"
+        if master_name
+        else "Выберите дату:"
+    )
+    await callback.message.edit_text(
+        text,
+        reply_markup=calendar_keyboard(
+            repo, master_id or "", month=first_of_month, today=_today()
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(
+    BookingStates.choosing_date, F.data.startswith(CAL_DATE_PREFIX)
+)
+async def on_calendar_date(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Day pressed on the inline calendar (task #58).
+
+    The date is only accepted while it is one of the master's bookable
+    working dates (not in the past and still holding free slots — the very
+    filter the calendar was rendered with); anything else is rejected with
+    an alert and the dialog stays on the calendar. A valid pick saves the
+    date into the FSM context, moves the dialog to ``choosing_time`` and
+    shows the master's free slots for that date.
+    """
+    date_str = callback.data.removeprefix(f"{CAL_DATE_PREFIX}:")
+    data = await state.get_data()
+    master_id = data.get("master_id")
+    bookable = master_bookable_dates(repo, master_id or "", today=_today())
+    if date_str not in bookable:
         await callback.answer("На эту дату нет свободных слотов", show_alert=True)
         return
-    await state.update_data(date=date)
+    await state.update_data(date=date_str)
     await state.set_state(BookingStates.choosing_time)
+    slots = repo.get_master_slots(master_id, date_str)
     await callback.message.edit_text(
-        f"Дата: {date}\nВыберите свободное время:",
+        f"Дата: {date_str}\nВыберите свободное время:",
         reply_markup=slots_keyboard(slots),
     )
     await callback.answer()
@@ -635,9 +689,16 @@ def _services_step(repo: BookingRepository):
     return "Выберите услугу:", build_services_keyboard(repo)
 
 
-def _dates_step(repo: BookingRepository):
-    """Prompt text and inline keyboard of the dates step."""
-    return "Выберите дату:", build_dates_keyboard(repo)
+def _dates_step(repo: BookingRepository, master_id: str | None):
+    """Prompt text and inline keyboard of the dates step (task #58).
+
+    The step is rendered as the inline calendar of the master's bookable
+    working dates; ``master_id`` is taken from the FSM data (it survives
+    every rollback down to the dates step).
+    """
+    return "Выберите дату:", calendar_keyboard(
+        repo, master_id or "", today=_today()
+    )
 
 
 def _time_step(repo: BookingRepository, date: str):
@@ -680,7 +741,8 @@ async def on_back_to_dates(
     """
     await _rollback_data(state, BookingStates.choosing_date)
     await state.set_state(BookingStates.choosing_date)
-    text, keyboard = _dates_step(repo)
+    data = await state.get_data()
+    text, keyboard = _dates_step(repo, data.get("master_id"))
     await callback.message.edit_text(text, reply_markup=keyboard)
     await callback.answer("Возврат к выбору даты")
 
@@ -733,7 +795,8 @@ async def cmd_back(
     elif current == BookingStates.choosing_time:
         await _rollback_data(state, BookingStates.choosing_date)
         await state.set_state(BookingStates.choosing_date)
-        text, keyboard = _dates_step(repo)
+        # task #58: the dates step comes back as the master's calendar
+        text, keyboard = _dates_step(repo, data.get("master_id"))
     elif current == BookingStates.entering_name:
         await _rollback_data(state, BookingStates.choosing_time)
         await state.set_state(BookingStates.choosing_time)
@@ -835,6 +898,8 @@ async def on_edit_field(
     if field == "service":
         text, keyboard = "Выберите услугу:", build_services_keyboard(repo)
     elif field == "date":
+        # task #42 editing flow keeps the plain dates list keyboard; the
+        # inline calendar of task #58 drives the main choosing_date step
         text, keyboard = "Выберите дату:", build_dates_keyboard(repo)
     elif field == "time":
         text = f"Дата: {data['date']}\nВыберите свободное время:"
