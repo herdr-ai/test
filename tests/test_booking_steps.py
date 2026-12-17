@@ -11,6 +11,7 @@ from bot.handlers import (
     cmd_book,
     on_back_to_dates,
     on_back_to_services,
+    on_booking_master_chosen,
     on_cancel_input,
     on_date_chosen,
     on_dates_page,
@@ -27,13 +28,28 @@ from bot.keyboards import (
     REPLY_SHARE_CONTACT_TEXT,
     START_BOOK,
 )
-from bot.repository import BookingRepository, Service
+from bot.repository import BookingRepository, Master, Service
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
 
+async def _pick_master(bot, state, repo, master_id="ivan"):
+    """Press a master on the selection keyboard (task #57)."""
+    await on_booking_master_chosen(
+        callback=make_callback(
+            f"master:{master_id}", bot, make_message("(kb)", bot)
+        ),
+        state=state,
+        repo=repo,
+    )
+
+
 async def _to_choosing_date(bot, state, repo):
-    """Drive the FSM up to the choosing_date state via the buttons (task #41)."""
+    """Drive the FSM up to the choosing_date state via the buttons (task #41).
+
+    Task #57: the service choice is followed by the master selection, so
+    the master of the haircut service (Иван) is picked on the way.
+    """
     await on_start_book(
         callback=make_callback(START_BOOK, bot, make_message("(menu)", bot)),
         state=state,
@@ -43,6 +59,7 @@ async def _to_choosing_date(bot, state, repo):
     await on_service_chosen(
         callback=make_callback("service:haircut", bot, cb_msg), state=state, repo=repo
     )
+    await _pick_master(bot, state, repo)
 
 
 async def _to_choosing_time(bot, state, repo):
@@ -105,6 +122,7 @@ class TestDateChosen:
         assert await current_state(state) == BookingStates.choosing_time
         assert await state.get_data() == {
             "service_id": "haircut",
+            "master_id": "ivan",
             "date": "2026-01-11",
         }
 
@@ -140,6 +158,8 @@ class TestDateChosen:
 
         empty_repo = BookingRepository()
         empty_repo.add_service(Service("haircut", "Стрижка", 1500))
+        # task #57: the service needs at least one master to be bookable
+        empty_repo.add_master(Master("ivan", "Иван", ("haircut",)))
         empty_repo.add_slot("2026-02-01", "10:00")  # has dates but this one is empty
         await _to_choosing_date(bot, state, empty_repo)
         cb_msg = make_message("(kb)", bot)
@@ -204,6 +224,7 @@ class TestTimeChosen:
 
         assert await state.get_data() == {
             "service_id": "haircut",
+            "master_id": "ivan",
             "date": "2026-01-10",
             "time": "12:00",
         }
@@ -330,6 +351,125 @@ class TestPhoneStepContactKeyboard:
         assert buttons[0].request_contact is True
 
 
+class TestMasterSelectionStep:
+    """Task #57: the master selection step between the service and the date."""
+
+    async def _to_choosing_master(self, bot, state, repo, service="haircut"):
+        await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
+        await on_service_chosen(
+            callback=make_callback(
+                f"service:{service}", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+    async def test_service_chosen_moves_to_master_selection(self, bot, state, repo):
+        await self._to_choosing_master(bot, state, repo)
+
+        assert await current_state(state) == BookingStates.choosing_master
+        assert await state.get_data() == {"service_id": "haircut"}
+
+    async def test_prompt_shows_the_chosen_service(self, bot, state, repo):
+        await self._to_choosing_master(bot, state, repo)
+
+        edited = bot.edited_messages()[-1]
+        assert "Стрижка — 1500 ₽" in edited.text
+        assert "Выберите мастера" in edited.text
+
+    async def test_keyboard_shows_only_masters_of_the_service(self, bot, state, repo):
+        await self._to_choosing_master(bot, state, repo, service="beard")
+
+        edited = bot.edited_messages()[-1]
+        # only Иван provides the beard service in the default repository,
+        # plus the trailing "Назад" button (task #37 rule)
+        assert _callbacks(edited.reply_markup) == [
+            "master:ivan",
+            BACK_TO_SERVICES,
+        ]
+
+    async def test_master_chosen_moves_to_dates_and_saves_master(
+        self, bot, state, repo
+    ):
+        await self._to_choosing_master(bot, state, repo)
+
+        await _pick_master(bot, state, repo)
+
+        assert await current_state(state) == BookingStates.choosing_date
+        assert await state.get_data() == {
+            "service_id": "haircut",
+            "master_id": "ivan",
+        }
+        edited = bot.edited_messages()[-1]
+        assert "Мастер: Иван" in edited.text
+        assert "Выберите дату" in edited.text
+
+    async def test_master_of_another_service_is_rejected(self, bot, state, repo):
+        from aiogram.methods import AnswerCallbackQuery
+
+        await self._to_choosing_master(bot, state, repo, service="beard")
+
+        # Семён does not provide the beard service
+        await on_booking_master_chosen(
+            callback=make_callback(
+                "master:semen", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_master
+        assert "master_id" not in await state.get_data()
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers[-1].show_alert is True
+
+    async def test_service_without_masters_is_rejected(self, bot, state):
+        from aiogram.methods import AnswerCallbackQuery
+
+        empty_repo = BookingRepository()
+        empty_repo.add_service(Service("massage", "Массаж", 2000))
+        await cmd_book(
+            message=make_message("/book", bot), state=state, repo=empty_repo
+        )
+
+        await on_service_chosen(
+            callback=make_callback(
+                "service:massage", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=empty_repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_service
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers[-1].show_alert is True
+
+    async def test_back_button_returns_to_services(self, bot, state, repo):
+        await self._to_choosing_master(bot, state, repo)
+
+        await on_back_to_services(
+            callback=make_callback(
+                BACK_TO_SERVICES, bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_service
+        assert await state.get_data() == {}
+
+    async def test_back_command_from_master_step(self, bot, state, repo):
+        await self._to_choosing_master(bot, state, repo)
+
+        await cmd_back(
+            message=make_message("/back", bot), state=state, repo=repo
+        )
+
+        assert await current_state(state) == BookingStates.choosing_service
+        assert await state.get_data() == {}
+        assert "Выберите услугу" in bot.sent_messages()[-1].text
+
+
 class TestBackToServicesButton:
     """Task #38: the "Назад" button on the dates step rolls the FSM back."""
 
@@ -418,8 +558,11 @@ class TestBackToDatesButton:
             repo=repo,
         )
 
-        # the picked service survives the rollback
-        assert await state.get_data() == {"service_id": "haircut"}
+        # the picked service and master survive the rollback
+        assert await state.get_data() == {
+            "service_id": "haircut",
+            "master_id": "ivan",
+        }
 
 
 class TestBackCommand:

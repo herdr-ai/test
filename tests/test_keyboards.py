@@ -9,6 +9,7 @@ from aiogram.types import (
 
 from bot.keyboards import (
     BACK_TO_CONFIRM,
+    BACK_TO_SERVICES,
     CANCEL_INPUT,
     DATES_PER_PAGE,
     EDITABLE_FIELDS,
@@ -19,12 +20,14 @@ from bot.keyboards import (
     EDIT_PHONE,
     EDIT_SERVICE,
     EDIT_TIME,
+    MASTER_PREFIX,
     REPLY_BOOKINGS_TEXT,
     REPLY_BOOK_TEXT,
     REPLY_HELP_TEXT,
     REPLY_SHARE_CONTACT_TEXT,
     SLOTS_PER_ROW,
     build_dates_keyboard,
+    build_service_masters_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_keyboard,
@@ -32,11 +35,12 @@ from bot.keyboards import (
     dates_keyboard,
     edit_field_keyboard,
     main_menu_reply_keyboard,
+    service_masters_keyboard,
     services_keyboard,
     share_contact_reply_keyboard,
     slots_keyboard,
 )
-from bot.repository import Service, build_default_repository
+from bot.repository import Master, Service, build_default_repository
 
 
 def _callbacks(keyboard):
@@ -74,6 +78,70 @@ class TestServicesKeyboard:
             "service:haircut",
             "service:beard",
             "service:coloring",
+        ]
+
+
+class TestServiceMastersKeyboard:
+    """Task #57: the master selection keyboard of the booking flow, built
+    from the masters filtered by the chosen service."""
+
+    def test_one_button_per_master(self):
+        masters = [
+            Master("ivan", "Иван", ("haircut",)),
+            Master("semen", "Семён", ("haircut",)),
+        ]
+        kb = service_masters_keyboard(masters)
+        # the master buttons plus the trailing "Назад" button (task #37 rule)
+        assert _callbacks(kb) == [
+            "master:ivan",
+            "master:semen",
+            BACK_TO_SERVICES,
+        ]
+
+    def test_button_text_is_the_master_name(self):
+        kb = service_masters_keyboard([Master("ivan", "Иван", ("haircut",))])
+        assert _texts(kb)[:1] == ["Иван"]
+
+    def test_callback_data_uses_the_master_prefix(self):
+        kb = service_masters_keyboard([Master("semen", "Семён", ("coloring",))])
+        assert kb.inline_keyboard[0][0].callback_data == f"{MASTER_PREFIX}semen"
+
+    def test_back_button_is_in_its_own_last_row(self):
+        kb = service_masters_keyboard([Master("ivan", "Иван", ("haircut",))])
+        assert _callbacks(kb)[-1] == BACK_TO_SERVICES
+        assert len(kb.inline_keyboard[-1]) == 1
+        assert kb.inline_keyboard[-1][0].text == "Назад"
+
+    def test_empty_masters_leave_only_the_back_button(self):
+        kb = service_masters_keyboard([])
+        assert _callbacks(kb) == [BACK_TO_SERVICES]
+        assert _texts(kb) == ["Назад"]
+
+    def test_build_filters_masters_by_service(self):
+        repo = build_default_repository()
+        # haircut is provided by both masters of the default repository
+        assert _callbacks(build_service_masters_keyboard(repo, "haircut")) == [
+            "master:ivan",
+            "master:semen",
+            BACK_TO_SERVICES,
+        ]
+
+    def test_build_shows_only_the_master_of_one_service(self):
+        repo = build_default_repository()
+        # beard: only Иван; coloring: only Семён (task #56 service links)
+        assert _callbacks(build_service_masters_keyboard(repo, "beard")) == [
+            "master:ivan",
+            BACK_TO_SERVICES,
+        ]
+        assert _callbacks(build_service_masters_keyboard(repo, "coloring")) == [
+            "master:semen",
+            BACK_TO_SERVICES,
+        ]
+
+    def test_build_for_service_without_masters_has_only_back(self):
+        repo = build_default_repository()
+        assert _callbacks(build_service_masters_keyboard(repo, "nail")) == [
+            BACK_TO_SERVICES
         ]
 
 

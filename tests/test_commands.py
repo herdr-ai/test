@@ -338,16 +338,40 @@ class TestServiceChosen:
         await self._choose(bot, state, repo)
         assert await state.get_data() == {"service_id": "haircut"}
 
-    async def test_state_moves_to_choosing_date(self, bot, state, repo):
+    async def test_state_moves_to_choosing_master(self, bot, state, repo):
+        # task #57: the service choice is followed by the master selection
         await self._choose(bot, state, repo)
-        assert await current_state(state) == BookingStates.choosing_date
+        assert await current_state(state) == BookingStates.choosing_master
 
-    async def test_edited_message_shows_service_and_asks_date(self, bot, state, repo):
+    async def test_edited_message_shows_service_and_asks_master(self, bot, state, repo):
         await self._choose(bot, state, repo)
         edited = bot.edited_messages()[-1]
         assert "Стрижка — 1500 ₽" in edited.text
-        assert "Выберите дату" in edited.text
+        assert "Выберите мастера" in edited.text
         assert edited.reply_markup is not None
+
+    async def test_service_without_masters_shows_alert(self, bot, state):
+        # task #57: a service no master provides cannot be booked
+        from aiogram.methods import AnswerCallbackQuery
+
+        from bot.repository import BookingRepository, Service
+
+        empty_repo = BookingRepository()
+        empty_repo.add_service(Service("massage", "Массаж", 2000))
+        await cmd_book(
+            message=make_message("/book", bot), state=state, repo=empty_repo
+        )
+        await on_service_chosen(
+            callback=make_callback(
+                "service:massage", bot, make_message("(kb)", bot)
+            ),
+            state=state,
+            repo=empty_repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_service
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers[-1].show_alert is True
 
     async def test_callback_answered(self, bot, state, repo):
         callback = await self._choose(bot, state, repo)

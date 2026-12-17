@@ -12,6 +12,7 @@ from bot.handlers import (
     on_start_book,
     on_back_from_edit,
     on_back_from_edit_menu,
+    on_booking_master_chosen,
     on_cancel_chosen,
     on_confirm_chosen,
     on_date_chosen,
@@ -30,6 +31,7 @@ from bot.handlers import (
 from bot.keyboards import (
     BACK_TO_CONFIRM,
     BACK_TO_DATES,
+    BACK_TO_SERVICES,
     EDITABLE_FIELDS,
     EDIT_DATE,
     EDIT_MENU,
@@ -50,6 +52,12 @@ async def _to_confirming(bot, state, repo):
     )
     await on_service_chosen(
         callback=make_callback("service:haircut", bot, make_message("(kb)", bot)),
+        state=state,
+        repo=repo,
+    )
+    # task #57: pick the master of the service on the way (Иван cuts hair)
+    await on_booking_master_chosen(
+        callback=make_callback("master:ivan", bot, make_message("(kb)", bot)),
         state=state,
         repo=repo,
     )
@@ -103,7 +111,16 @@ class TestConfirmationCard:
         assert repo.get_bookings() == []
         card = bot.sent_messages()[-1]
         assert "Проверьте данные записи" in card.text
-        for expected in ("Стрижка", "1500 ₽", "2026-01-10", "10:00", "Иван", "+79991234567"):
+        for expected in (
+            "Стрижка",
+            "1500 ₽",
+            "2026-01-10",
+            "10:00",
+            "Иван",
+            "+79991234567",
+            # task #57: the master of the booking is on the card
+            "Мастер: Иван",
+        ):
             assert expected in card.text
         callbacks = [
             btn.callback_data
@@ -139,8 +156,10 @@ class TestConfirmChosen:
             phone="+79991234567",
             user_id=42,
             status="confirmed",
+            master_id="ivan",  # task #57: the picked master is saved with it
         )
         assert saved.status == "confirmed"
+        assert saved.master_id == "ivan"
         assert repo.get_bookings() == [saved]
 
     async def test_state_reset_and_user_notified(self, bot, state, repo):
@@ -175,7 +194,16 @@ class TestConfirmChosen:
         admin_msgs = [m for m in bot.sent_messages() if m.chat_id == 777]
         assert len(admin_msgs) == 1
         text = admin_msgs[0].text
-        for expected in ("Новая запись", "Стрижка", "1500 ₽", "2026-01-10", "10:00", "Иван", "+79991234567"):
+        for expected in (
+            "Новая запись",
+            "Стрижка",
+            "1500 ₽",
+            "2026-01-10",
+            "10:00",
+            "Иван",
+            "+79991234567",
+            "Мастер: Иван",  # task #57: the master is reported to the admin too
+        ):
             assert expected in text
 
     async def test_no_admin_message_without_chat_id(self, bot, state, repo):
@@ -424,7 +452,10 @@ class TestEditFieldFlow:
         assert data["phone"] == "+79991234567"
         card = bot.sent_messages()[-1]
         assert "Мария" in card.text
-        assert "Иван" not in card.text
+        # the old name is gone from the card, while the master of the
+        # booking (Иван, task #57) stays on it
+        assert "Имя: Иван" not in card.text
+        assert "Мастер: Иван" in card.text
 
     async def test_invalid_new_name_keeps_editing_state_and_old_data(
         self, bot, state, repo
@@ -486,6 +517,8 @@ class TestEditFieldFlow:
         assert "12:00" in bot.sent_messages()[-1].text
 
     async def test_change_service_updates_card_and_keeps_rest(self, bot, state, repo):
+        """Task #57: a new service re-opens the master selection; every other
+        field survives the round trip."""
         await _to_confirming(bot, state, repo)
         await self._press_edit(bot, state, repo, "service")
 
@@ -498,9 +531,28 @@ class TestEditFieldFlow:
             repo=repo,
         )
 
+        # the old master is dropped; only the masters of the new service
+        # are offered (Иван is the one who shaves beards)
+        assert await current_state(state) == BookingStates.choosing_master
+        data = await state.get_data()
+        assert data["service_id"] == "beard"
+        assert data["master_id"] is None
+        menu = bot.edited_messages()[-1]
+        assert "Выберите мастера" in menu.text
+        assert _callbacks(menu.reply_markup) == ["master:ivan", BACK_TO_SERVICES]
+
+        await on_booking_master_chosen(
+            callback=make_callback("master:ivan", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        # the card is back with the updated service and master
         assert await current_state(state) == BookingStates.confirming
         data = await state.get_data()
         assert data["service_id"] == "beard"
+        assert data["master_id"] == "ivan"
+        # previously filled fields survive the edit
         assert data["date"] == "2026-01-10"
         assert data["time"] == "10:00"
         assert data["name"] == "Иван"
@@ -508,6 +560,7 @@ class TestEditFieldFlow:
         card = bot.sent_messages()[-1]
         assert "Бритьё бороды" in card.text
         assert "800 ₽" in card.text
+        assert "Мастер: Иван" in card.text
 
     async def test_back_from_editing_returns_to_card_without_losing_data(
         self, bot, state, repo
@@ -587,3 +640,4 @@ class TestEditFieldFlow:
         assert saved.name == "Иван"
         assert saved.phone == "+79991234567"
         assert saved.status == "confirmed"
+        assert saved.master_id == "ivan"  # task #57
