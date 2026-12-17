@@ -1,5 +1,7 @@
 """Tests for /start, /book, /help, the fallback handler, the main menu
-button and the service callback."""
+buttons (inline and Reply, task #46) and the service callback."""
+
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
 
 from bot.handlers import (
     HELP_TEXT,
@@ -7,10 +9,19 @@ from bot.handlers import (
     cmd_help,
     cmd_start,
     on_fallback_message,
+    on_reply_book,
+    on_reply_bookings,
+    on_reply_help,
     on_service_chosen,
     on_start_book,
 )
-from bot.keyboards import START_BOOK
+from bot.keyboards import (
+    REPLY_BOOKINGS_TEXT,
+    REPLY_BOOK_TEXT,
+    REPLY_HELP_TEXT,
+    START_BOOK,
+)
+from bot.repository import Booking
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
@@ -26,25 +37,24 @@ class TestStartCommand:
         assert "барбершоп" in bot.last_text()
         assert len(bot.sent_messages()) == 1
 
-    async def test_start_sends_main_menu_keyboard(self, bot, state):
-        # Task #41: the greeting comes with the "Записаться" button instead
-        # of the textual "отправьте /book" instruction.
+    async def test_start_sends_main_menu_reply_keyboard(self, bot, state):
+        # Task #46: the greeting comes with the Reply keyboard of the main
+        # command buttons instead of the inline menu of task #41.
         message = make_message("/start", bot)
 
         await cmd_start(message=message, state=state)
 
         sent = bot.sent_messages()[-1]
-        assert sent.reply_markup is not None
-        callbacks = [
-            btn.callback_data
-            for row in sent.reply_markup.inline_keyboard
+        kb = sent.reply_markup
+        assert isinstance(kb, ReplyKeyboardMarkup)
+        assert kb.resize_keyboard is True
+        texts = [btn.text for row in kb.keyboard for btn in row]
+        assert texts == [REPLY_BOOK_TEXT, REPLY_BOOKINGS_TEXT, REPLY_HELP_TEXT]
+        assert all(
+            isinstance(btn, KeyboardButton)
+            for row in kb.keyboard
             for btn in row
-        ]
-        assert callbacks == [START_BOOK]
-        texts = [
-            btn.text for row in sent.reply_markup.inline_keyboard for btn in row
-        ]
-        assert any("Записаться" in t for t in texts)
+        )
         assert "/book" not in sent.text
 
     async def test_start_without_previous_state(self, bot, state):
@@ -216,6 +226,98 @@ class TestStartBookButton:
 
         assert await state.get_data() == {}
         assert await current_state(state) == BookingStates.choosing_service
+
+
+class TestReplyKeyboardButtons:
+    """Task #46: the Reply-keyboard button texts drive the main commands."""
+
+    async def test_book_button_starts_booking_flow(self, bot, state, repo):
+        message = make_message(REPLY_BOOK_TEXT, bot)
+
+        await on_reply_book(message=message, state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.choosing_service
+        sent = bot.sent_messages()[-1]
+        assert sent.reply_markup is not None
+        callbacks = [
+            btn.callback_data
+            for row in sent.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == ["service:haircut", "service:beard", "service:coloring"]
+
+    async def test_book_button_resets_previous_dialog(self, bot, state, repo):
+        # Pressing the button from an unfinished dialog restarts it cleanly.
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="beard", date="2026-01-10")
+        message = make_message(REPLY_BOOK_TEXT, bot)
+
+        await on_reply_book(message=message, state=state, repo=repo)
+
+        assert await state.get_data() == {}
+        assert await current_state(state) == BookingStates.choosing_service
+
+    def _save_confirmed_booking(self, repo) -> None:
+        repo.save_booking(
+            Booking(
+                service_id="haircut",
+                service_title="Стрижка",
+                price=1500,
+                date="2026-01-10",
+                time="10:00",
+                name="Иван",
+                phone="+79991234567",
+                user_id=42,
+                status="confirmed",
+            )
+        )
+
+    async def test_bookings_button_lists_user_bookings(self, bot, state, repo):
+        self._save_confirmed_booking(repo)
+        message = make_message(REPLY_BOOKINGS_TEXT, bot)
+
+        await on_reply_bookings(message=message, repo=repo)
+
+        text = bot.last_text()
+        assert "Стрижка" in text
+        assert "2026-01-10" in text
+        assert "10:00" in text
+
+    async def test_bookings_button_without_bookings(self, bot, state, repo):
+        message = make_message(REPLY_BOOKINGS_TEXT, bot)
+
+        await on_reply_bookings(message=message, repo=repo)
+
+        assert "нет активных записей" in bot.last_text()
+
+    async def test_bookings_button_does_not_touch_fsm(self, bot, state, repo):
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="beard")
+        message = make_message(REPLY_BOOKINGS_TEXT, bot)
+
+        await on_reply_bookings(message=message, repo=repo)
+
+        assert await current_state(state) == BookingStates.entering_name
+        assert await state.get_data() == {"service_id": "beard"}
+
+    async def test_help_button_sends_help_text(self, bot, state):
+        message = make_message(REPLY_HELP_TEXT, bot)
+
+        await on_reply_help(message=message)
+
+        assert bot.last_text() == HELP_TEXT
+        assert len(bot.sent_messages()) == 1
+
+    async def test_help_button_does_not_touch_fsm(self, bot, state):
+        # An unfinished booking must survive pressing the help button.
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="haircut", date="2026-01-10")
+        message = make_message(REPLY_HELP_TEXT, bot)
+
+        await on_reply_help(message=message)
+
+        assert await current_state(state) == BookingStates.entering_name
+        assert await state.get_data() == {"service_id": "haircut", "date": "2026-01-10"}
 
 
 class TestServiceChosen:

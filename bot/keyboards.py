@@ -1,9 +1,18 @@
-"""Inline keyboard generators for the booking dialog (stages 1 and 3)."""
+"""Keyboard generators for the booking dialog (stages 1 and 3).
+
+Most keyboards are inline (callback buttons), but the main menu is a
+Reply keyboard of command buttons since task #46.
+"""
 
 import math
 from typing import Iterable, List
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
 from bot.repository import Booking, BookingRepository, Service
 
@@ -28,6 +37,13 @@ CANCEL_BOOKING_PREFIX = "cancel_booking:"
 
 #: Callback data of the "Записаться" button on the main menu (task #41).
 START_BOOK = "start:book"
+
+#: Texts of the main-command buttons on the Reply keyboard (task #46).
+#: The button text is what the user sends back, so the handlers in
+#: ``bot.handlers`` match the incoming message text against them.
+REPLY_BOOK_TEXT = "📅 Записаться"
+REPLY_BOOKINGS_TEXT = "📋 Мои записи"
+REPLY_HELP_TEXT = "ℹ️ Помощь"
 
 #: Callback data prefix of the field edit buttons on the confirmation card
 #: (task #42).
@@ -95,16 +111,23 @@ def dates_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def main_menu_keyboard() -> InlineKeyboardMarkup:
-    """Main menu with the primary action button (task #41).
+def main_menu_reply_keyboard() -> ReplyKeyboardMarkup:
+    """Main menu as a Reply keyboard of the primary command buttons (task #46).
 
-    Shown after /start: the "Записаться" button starts the booking dialog,
-    replacing the old "отправьте /book" textual instruction.
+    Replaces the inline main menu of task #41: every button is an aiogram
+    ``KeyboardButton`` whose text doubles as the trigger for the matching
+    text handler, and the keyboard is built with ``resize_keyboard=True``
+    so Telegram squeezes it to fit the screen. The "Записаться", "Мои
+    записи" and "Помощь" buttons start the booking flow, list the user's
+    bookings and show the help text respectively.
     """
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="📅 Записаться", callback_data=START_BOOK)]
-        ]
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=REPLY_BOOK_TEXT)],
+            [KeyboardButton(text=REPLY_BOOKINGS_TEXT)],
+            [KeyboardButton(text=REPLY_HELP_TEXT)],
+        ],
+        resize_keyboard=True,
     )
 
 

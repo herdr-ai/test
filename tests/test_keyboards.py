@@ -1,4 +1,11 @@
-"""Unit tests for the inline keyboard generators (stage 1)."""
+"""Unit tests for the keyboard generators (stage 1 + reply menu, task #46)."""
+
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
 from bot.keyboards import (
     CANCEL_INPUT,
@@ -10,15 +17,17 @@ from bot.keyboards import (
     EDIT_PHONE,
     EDIT_SERVICE,
     EDIT_TIME,
+    REPLY_BOOKINGS_TEXT,
+    REPLY_BOOK_TEXT,
+    REPLY_HELP_TEXT,
     SLOTS_PER_ROW,
-    START_BOOK,
     build_dates_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_keyboard,
     confirm_keyboard,
     dates_keyboard,
-    main_menu_keyboard,
+    main_menu_reply_keyboard,
     services_keyboard,
     slots_keyboard,
 )
@@ -270,18 +279,41 @@ class TestConfirmKeyboardEditButtons:
         assert [len(row) for row in kb.inline_keyboard] == [2, 3, 2]
 
 
-class TestMainMenuKeyboard:
-    """Task #41: the main menu offers the primary action as a button."""
+class TestMainMenuReplyKeyboard:
+    """Task #46: the main menu is a Reply keyboard of command buttons."""
 
-    def test_book_button_present(self):
-        kb = main_menu_keyboard()
-        assert any("Записаться" in t for t in _texts(kb))
+    def _buttons(self, kb):
+        return [btn for row in kb.keyboard for btn in row]
 
-    def test_book_button_callback_data(self):
-        kb = main_menu_keyboard()
-        assert kb.inline_keyboard[0][0].callback_data == START_BOOK
+    def test_returns_reply_keyboard_markup(self):
+        kb = main_menu_reply_keyboard()
+        assert isinstance(kb, ReplyKeyboardMarkup)
+        assert not isinstance(kb, InlineKeyboardMarkup)
 
-    def test_main_menu_has_single_row_with_one_button(self):
-        kb = main_menu_keyboard()
-        assert len(kb.inline_keyboard) == 1
-        assert len(kb.inline_keyboard[0]) == 1
+    def test_resize_keyboard_enabled(self):
+        assert main_menu_reply_keyboard().resize_keyboard is True
+
+    def test_all_buttons_are_keyboard_buttons(self):
+        kb = main_menu_reply_keyboard()
+        buttons = self._buttons(kb)
+        assert buttons
+        assert all(isinstance(btn, KeyboardButton) for btn in buttons)
+
+    def test_buttons_are_not_inline_buttons(self):
+        # The inline main menu of task #41 is replaced by Reply buttons.
+        kb = main_menu_reply_keyboard()
+        assert all(
+            not isinstance(btn, InlineKeyboardButton)
+            for btn in self._buttons(kb)
+        )
+
+    def test_main_commands_have_buttons(self):
+        texts = [btn.text for btn in self._buttons(main_menu_reply_keyboard())]
+        assert texts == [REPLY_BOOK_TEXT, REPLY_BOOKINGS_TEXT, REPLY_HELP_TEXT]
+        assert "Записаться" in REPLY_BOOK_TEXT
+        assert "Мои записи" in REPLY_BOOKINGS_TEXT
+        assert "Помощь" in REPLY_HELP_TEXT
+
+    def test_one_button_per_row(self):
+        kb = main_menu_reply_keyboard()
+        assert all(len(row) == 1 for row in kb.keyboard)
