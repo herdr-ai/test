@@ -37,3 +37,17 @@ class BookingStates(StatesGroup):
     editing_time = State()
     editing_name = State()
     editing_phone = State()
+
+
+class MasterStates(StatesGroup):
+    """States of the master schedule management dialog (task #56).
+
+    Flow: /schedule -> choosing_master (pick the master) -> the dates view
+    is driven by callbacks; pressing "добавить дату" moves to
+    ``entering_date`` (a working date is typed), then to ``entering_time``
+    (the first time slot of that date is typed) and back to the dates view.
+    """
+
+    choosing_master = State()
+    entering_date = State()
+    entering_time = State()

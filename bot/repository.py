@@ -1,7 +1,7 @@
-"""Repository with services, free time slots and saved bookings (stage 3)."""
+"""Repository with services, masters, free time slots and bookings (stage 3)."""
 
 from dataclasses import dataclass, field, replace
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 #: Status of a booking that its owner has cancelled (task #45).
 CANCELLED_STATUS = "cancelled"
@@ -17,6 +17,22 @@ class Service:
 
 
 @dataclass(frozen=True)
+class Master:
+    """A master (barber) linked to the services he provides (task #56).
+
+    ``service_ids`` lists the ids of the services the master performs, so
+    masters can be filtered by a chosen service via
+    :meth:`BookingRepository.get_masters_by_service`. The working schedule
+    (dates and time slots) is stored separately per master, keyed by
+    ``id``.
+    """
+
+    id: str
+    name: str
+    service_ids: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Booking:
     """A finalized booking record.
 
@@ -28,6 +44,8 @@ class Booking:
     ``booking_id`` is the identifier assigned by the repository when the
     booking is saved (``save_booking``, task #45); it is excluded from
     equality so booking records keep comparing by their content.
+    ``master_id`` (task #56) names the master the booking is made with;
+    it is ``None`` for bookings not tied to a master.
     """
 
     service_id: str
@@ -39,6 +57,7 @@ class Booking:
     phone: str
     user_id: Optional[int] = None
     status: str = "pending"
+    master_id: Optional[str] = None
     booking_id: Optional[int] = field(default=None, compare=False)
 
 
@@ -50,6 +69,10 @@ class BookingRepository:
         self._slots: Dict[str, List[str]] = {}
         self._bookings: List[Booking] = []
         self._next_booking_id: int = 1
+        # -- masters and their schedules (task #56) --------------------------
+        self._masters: Dict[str, Master] = {}
+        # master_id -> date -> sorted list of the master's time slots
+        self._master_schedule: Dict[str, Dict[str, List[str]]] = {}
 
     # -- services -----------------------------------------------------------
     def add_service(self, service: Service) -> None:
@@ -74,6 +97,118 @@ class BookingRepository:
     def get_slots(self, date: str) -> List[str]:
         """Free time slots for the given date (empty list if none)."""
         return list(self._slots.get(date, []))
+
+    # -- masters (task #56) ------------------------------------------------------
+    def add_master(self, master: Master) -> None:
+        """Add (or replace, by id) a master in the repository."""
+        self._masters[master.id] = master
+
+    def get_masters(self) -> List[Master]:
+        """All registered masters, in insertion order."""
+        return list(self._masters.values())
+
+    def get_master(self, master_id: str) -> Optional[Master]:
+        """The master with the given id, or ``None`` when unknown."""
+        return self._masters.get(master_id)
+
+    def get_masters_by_service(self, service_id: str) -> List[Master]:
+        """Masters that provide the given service (task #56).
+
+        A master matches when ``service_id`` is among his ``service_ids``.
+        Returns an empty list for an unknown service or when no master
+        provides it.
+        """
+        return [
+            master
+            for master in self._masters.values()
+            if service_id in master.service_ids
+        ]
+
+    def remove_master(self, master_id: str) -> bool:
+        """Remove the master together with his schedule (task #56).
+
+        Returns ``True`` when the master existed and was removed, ``False``
+        when the id is unknown; stored bookings are left untouched.
+        """
+        if master_id not in self._masters:
+            return False
+        del self._masters[master_id]
+        self._master_schedule.pop(master_id, None)
+        return True
+
+    # -- master schedule CRUD (task #56) ---------------------------------------
+    def add_master_date(self, master_id: str, date: str) -> bool:
+        """Create an (initially empty) working date for the master.
+
+        Returns ``True`` when the date was created, ``False`` when the
+        master is unknown or the date already exists in his schedule.
+        """
+        if master_id not in self._masters:
+            return False
+        schedule = self._master_schedule.setdefault(master_id, {})
+        if date in schedule:
+            return False
+        schedule[date] = []
+        return True
+
+    def add_master_slot(self, master_id: str, date: str, time: str) -> bool:
+        """Add a time slot to the master's date (creating the date if needed).
+
+        Returns ``True`` when a new slot was stored and ``False`` when the
+        master is unknown or the slot is already in the schedule.
+        """
+        if master_id not in self._masters:
+            return False
+        slots = self._master_schedule.setdefault(master_id, {}).setdefault(date, [])
+        if time in slots:
+            return False
+        slots.append(time)
+        slots.sort()
+        return True
+
+    def remove_master_slot(self, master_id: str, date: str, time: str) -> bool:
+        """Remove a time slot from the master's schedule (task #56).
+
+        Returns ``True`` when the slot existed and was removed. The date
+        entry itself is kept (it may still hold other slots); dates and
+        masters with no slots at all are pruned automatically.
+        """
+        schedule = self._master_schedule.get(master_id)
+        if not schedule or date not in schedule:
+            return False
+        if time not in schedule[date]:
+            return False
+        schedule[date].remove(time)
+        if not schedule[date]:
+            del schedule[date]
+        if not schedule:
+            del self._master_schedule[master_id]
+        return True
+
+    def get_master_dates(self, master_id: str) -> List[str]:
+        """Working dates stored in the master's schedule, sorted ascending.
+
+        Dates created by :meth:`add_master_date` are listed even while
+        they have no slots yet, so they can be managed (a slot added or
+        the date pruned by removing its last slot).
+        """
+        return sorted(self._master_schedule.get(master_id, {}).keys())
+
+    def get_master_slots(self, master_id: str, date: str) -> List[str]:
+        """The master's time slots for the date (empty list when none)."""
+        return list(self._master_schedule.get(master_id, {}).get(date, []))
+
+    def get_master_schedule(self, master_id: str) -> Dict[str, List[str]]:
+        """Copy of the whole master schedule: ``{date: [slots]}``.
+
+        Mutating the returned mapping does not affect the stored schedule.
+        """
+        schedule = self._master_schedule.get(master_id, {})
+        return {date: list(slots) for date, slots in schedule.items()}
+
+    def clear_master_schedule(self, master_id: str) -> None:
+        """Drop every slot of the master, keeping the master itself."""
+        self._master_schedule.pop(master_id, None)
 
     # -- bookings ---------------------------------------------------------------
     def save_booking(self, booking: Booking) -> int:
@@ -150,4 +285,13 @@ def build_default_repository() -> BookingRepository:
         repo.add_slot(date, "12:00")
         repo.add_slot(date, "15:00")
     repo.add_slot("2026-01-11", "18:00")
+
+    # -- demo masters and their schedules (task #56) -----------------------------
+    repo.add_master(Master("ivan", "Иван", ("haircut", "beard")))
+    repo.add_master(Master("semen", "Семён", ("haircut", "coloring")))
+    for master_id in ("ivan", "semen"):
+        for date in ("2026-01-10", "2026-01-11"):
+            repo.add_master_slot(master_id, date, "10:00")
+            repo.add_master_slot(master_id, date, "14:00")
+    repo.add_master_slot("ivan", "2026-01-12", "18:00")
     return repo
