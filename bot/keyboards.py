@@ -14,7 +14,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
-from bot.repository import Booking, BookingRepository, Service
+from bot.repository import Booking, BookingRepository, Master, Service
 
 #: How many date buttons are shown on one pagination page.
 DATES_PER_PAGE = 2
@@ -82,6 +82,34 @@ EDIT_FIELD_LABELS = {
     EDIT_NAME: "✏️ Имя",
     EDIT_PHONE: "📞 Телефон",
 }
+
+#: Callback data prefix of the master buttons on the master selection
+#: keyboard (task #56): ``master:<master_id>`` per master.
+MASTER_PREFIX = "master:"
+
+#: Callback data of the "Добавить дату" button on the master dates view
+#: (task #56): the dialog asks for a working date next.
+MSCHED_ADD_DATE = "msched:adddate"
+
+#: Callback data prefix of the date buttons on the master dates view
+#: (task #56): ``msched:date:<date>`` opens the slots of that date.
+MSCHED_DATE_PREFIX = "msched:date:"
+
+#: Callback data prefix of the "Добавить слот" button on the slots view
+#: (task #56): ``msched:addslot:<date>`` asks for a new time slot.
+MSCHED_ADD_SLOT_PREFIX = "msched:addslot:"
+
+#: Callback data prefix of the slot delete buttons on the slots view
+#: (task #56): ``msched:delslot:<date>:<time>`` removes one slot.
+MSCHED_DEL_SLOT_PREFIX = "msched:delslot:"
+
+#: Callback data of the "Назад" button on the slots view: back to the
+#: master dates view (task #56).
+MSCHED_BACK_TO_DATES = "msched:dates"
+
+#: Callback data of the "Назад" button on the master dates view: back to
+#: the master selection (task #56).
+MSCHED_BACK_TO_MASTERS = "msched:masters"
 
 
 def _back_button(callback_data: str) -> InlineKeyboardButton:
@@ -279,3 +307,93 @@ def build_dates_keyboard(repo: BookingRepository, page: int = 0) -> InlineKeyboa
 
 def build_slots_keyboard(repo: BookingRepository, date: str) -> InlineKeyboardMarkup:
     return slots_keyboard(repo.get_slots(date))
+
+
+# -- Master schedule keyboards, task #56 -----------------------------------------
+
+
+def masters_keyboard(masters: Iterable[Master]) -> InlineKeyboardMarkup:
+    """One button per master for the schedule management dialog (task #56).
+
+    Every button carries ``master:<master_id>`` as its callback data and
+    shows the master's name, so the handler knows exactly which master was
+    picked. An empty iterable yields a keyboard with no buttons.
+    """
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=master.name, callback_data=f"{MASTER_PREFIX}{master.id}"
+            )
+        ]
+        for master in masters
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def master_dates_keyboard(repo: BookingRepository, master_id: str) -> InlineKeyboardMarkup:
+    """Working dates of the master plus management buttons (task #56).
+
+    One ``msched:date:<date>`` button per working date (the dates come
+    from ``repo.get_master_dates``), a "Добавить дату" button
+    (``MSCHED_ADD_DATE``) and a "Назад" button returning to the master
+    selection (``MSCHED_BACK_TO_MASTERS``).
+    """
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=date, callback_data=f"{MSCHED_DATE_PREFIX}{date}"
+            )
+        ]
+        for date in repo.get_master_dates(master_id)
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(text="➕ Добавить дату", callback_data=MSCHED_ADD_DATE),
+            _back_button(MSCHED_BACK_TO_MASTERS),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def master_date_keyboard(
+    repo: BookingRepository, master_id: str, date: str
+) -> InlineKeyboardMarkup:
+    """Time slots of one master date with delete buttons (task #56).
+
+    Every slot is a ``msched:delslot:<date>:<time>`` button so the pressed
+    slot can be removed directly; below it are the "Добавить слот" button
+    (``msched:addslot:<date>``) and the "Назад" button returning to the
+    master dates view (``MSCHED_BACK_TO_DATES``).
+    """
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=f"❌ {slot}",
+                callback_data=f"{MSCHED_DEL_SLOT_PREFIX}{date}:{slot}",
+            )
+        ]
+        for slot in repo.get_master_slots(master_id, date)
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="➕ Добавить слот", callback_data=f"{MSCHED_ADD_SLOT_PREFIX}{date}"
+            ),
+            _back_button(MSCHED_BACK_TO_DATES),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_masters_keyboard(repo: BookingRepository) -> InlineKeyboardMarkup:
+    return masters_keyboard(repo.get_masters())
+
+
+def build_master_dates_keyboard(repo: BookingRepository, master_id: str) -> InlineKeyboardMarkup:
+    return master_dates_keyboard(repo, master_id)
+
+
+def build_master_date_keyboard(
+    repo: BookingRepository, master_id: str, date: str
+) -> InlineKeyboardMarkup:
+    return master_date_keyboard(repo, master_id, date)

@@ -1,6 +1,8 @@
 """Command and callback handlers implementing the booking FSM dialog."""
 
 import os
+import re
+from datetime import date as _date
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
@@ -23,11 +25,21 @@ from bot.keyboards import (
     CANCEL_INPUT,
     EDIT_FIELD_PREFIX,
     EDIT_MENU,
+    MASTER_PREFIX,
+    MSCHED_ADD_DATE,
+    MSCHED_ADD_SLOT_PREFIX,
+    MSCHED_BACK_TO_DATES,
+    MSCHED_BACK_TO_MASTERS,
+    MSCHED_DATE_PREFIX,
+    MSCHED_DEL_SLOT_PREFIX,
     REPLY_BOOKINGS_TEXT,
     REPLY_BOOK_TEXT,
     REPLY_HELP_TEXT,
     START_BOOK,
     build_dates_keyboard,
+    build_master_date_keyboard,
+    build_master_dates_keyboard,
+    build_masters_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_bookings_keyboard,
@@ -39,7 +51,7 @@ from bot.keyboards import (
     slots_keyboard,
 )
 from bot.repository import Booking, BookingRepository
-from bot.states import BookingStates
+from bot.states import BookingStates, MasterStates
 from bot.validation import validate_name, validate_phone
 
 router = Router(name="booking")
@@ -129,6 +141,7 @@ HELP_TEXT = (
     "/book — записаться\n"
     "/my_bookings — мои записи\n"
     "/back — шаг назад\n"
+    "/schedule — расписание мастеров\n"
     "/help — эта справка"
 )
 
@@ -607,6 +620,14 @@ async def cmd_back(
             "Сейчас нет активного диалога. Начать запись можно командой /book."
         )
         return
+    if current in MasterStates.__all_states__:
+        # task #56: /back belongs to the booking flow; the schedule dialog
+        # is navigated with its own "Назад" buttons and closed with /start
+        await message.answer(
+            "Сейчас открыто управление расписанием мастера. "
+            "Листайтесь кнопками «Назад» на клавиатуре, завершить — /start."
+        )
+        return
     if current == BookingStates.choosing_service:
         await message.answer(
             "Уже первый шаг оформления. Начать заново можно командой /book."
@@ -877,3 +898,285 @@ async def on_fallback_message(message: Message) -> None:
             "Начать запись можно командой /book, "
             "список команд — /help."
         )
+
+
+# -- Master schedule management, task #56 ----------------------------------------
+
+#: Pattern of a working date typed by the user: ``YYYY-MM-DD``.
+_MASTER_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+#: Pattern of a time slot typed by the user: ``HH:MM`` (24-hour clock).
+_MASTER_TIME_PATTERN = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def validate_master_date(raw: str) -> str | None:
+    """Return the date as ``YYYY-MM-DD`` or None when it is not a real date."""
+    text = (raw or "").strip()
+    if not _MASTER_DATE_PATTERN.match(text):
+        return None
+    try:
+        _date.fromisoformat(text)
+    except ValueError:
+        return None
+    return text
+
+
+def validate_master_time(raw: str) -> str | None:
+    """Return the slot as zero-padded ``HH:MM`` or None when invalid."""
+    match = _MASTER_TIME_PATTERN.match((raw or "").strip())
+    if match is None:
+        return None
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+async def _show_master_dates(
+    callback: CallbackQuery, repo: BookingRepository, master_id: str
+) -> None:
+    """Render the working dates view of the master (task #56)."""
+    master = repo.get_master(master_id)
+    await callback.message.edit_text(
+        f"Расписание мастера {master.name if master else master_id}:\n"
+        "Выберите дату или добавьте новую:",
+        reply_markup=build_master_dates_keyboard(repo, master_id),
+    )
+
+
+@router.message(Command("schedule", "masters"))
+async def cmd_schedule(
+    message: Message, state: FSMContext, repo: BookingRepository
+) -> None:
+    """/schedule: start the master schedule management dialog (task #56).
+
+    The dialog is entered through the ``choosing_master`` state: the list
+    of registered masters is shown, and picking one opens his working
+    dates (managed further with callbacks). The ``/masters`` spelling is
+    kept as an alias.
+    """
+    await state.set_state(MasterStates.choosing_master)
+    await message.answer(
+        "Выберите мастера:", reply_markup=build_masters_keyboard(repo)
+    )
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data.startswith(MASTER_PREFIX)
+)
+async def on_master_chosen(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Master pressed on the selection keyboard: show his schedule (task #56).
+
+    The master id is kept in the FSM context (``schedule_master_id``) so
+    the date/slot callbacks know whose schedule is being managed; an
+    unknown master id is rejected with an alert.
+    """
+    master_id = callback.data.split(":", 1)[1]
+    if repo.get_master(master_id) is None:
+        await callback.answer("Такого мастера нет", show_alert=True)
+        return
+    await state.update_data(schedule_master_id=master_id)
+    await _show_master_dates(callback, repo, master_id)
+    await callback.answer("Выберите дату")
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data == MSCHED_ADD_DATE
+)
+async def on_add_master_date(callback: CallbackQuery, state: FSMContext) -> None:
+    """"Добавить дату": ask for a working date of the master (task #56).
+
+    The dialog moves to ``entering_date`` where the typed date is
+    validated and stored into the master's schedule.
+    """
+    await state.set_state(MasterStates.entering_date)
+    await callback.message.edit_text(
+        "Введите рабочую дату мастера в формате ГГГГ-ММ-ДД "
+        "(например, 2026-02-01):"
+    )
+    await callback.answer()
+
+
+@router.message(MasterStates.entering_date)
+async def on_master_date_entered(
+    message: Message, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Working date typed by the user: validate it and ask for the first slot.
+
+    The date is stored in the master's schedule through
+    ``repo.add_master_date``; an invalid or already existing date re-asks
+    without touching the stored schedule (task #56).
+    """
+    data = await state.get_data()
+    master_id = data.get("schedule_master_id", "")
+    date = validate_master_date(message.text or "")
+    if date is None:
+        await message.answer(
+            "Дата некорректна. Введите дату в формате ГГГГ-ММ-ДД "
+            "(например, 2026-02-01):"
+        )
+        return
+    if not repo.add_master_date(master_id, date):
+        await message.answer(
+            "Такая дата у мастера уже есть или мастер неизвестен. "
+            "Введите новую дату в формате ГГГГ-ММ-ДД:"
+        )
+        return
+    await state.update_data(schedule_date=date)
+    await state.set_state(MasterStates.entering_time)
+    await message.answer(
+        f"Дата {date} добавлена.\n"
+        "Введите время первого слота в формате ЧЧ:ММ (например, 10:00):"
+    )
+
+
+@router.message(MasterStates.entering_time)
+async def on_master_time_entered(
+    message: Message, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Time slot typed by the user: save it and show the updated dates view.
+
+    The slot goes into the master's schedule through ``repo.add_master_slot``
+    for the date collected on the previous step; an invalid or duplicated
+    time re-asks (task #56). On success the dialog returns to the dates
+    view of the same master.
+    """
+    data = await state.get_data()
+    master_id = data.get("schedule_master_id", "")
+    date = data.get("schedule_date", "")
+    time_slot = validate_master_time(message.text or "")
+    if time_slot is None:
+        await message.answer(
+            "Время некорректно. Введите время в формате ЧЧ:ММ (например, 10:00):"
+        )
+        return
+    if not repo.add_master_slot(master_id, date, time_slot):
+        await message.answer(
+            "Такой слот уже есть в расписании. "
+            "Введите другое время в формате ЧЧ:ММ:"
+        )
+        return
+
+    await state.set_state(MasterStates.choosing_master)
+    await message.answer(
+        f"Слот {time_slot} для {date} добавлен.",
+        reply_markup=build_master_dates_keyboard(repo, master_id),
+    )
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data.startswith(MSCHED_DATE_PREFIX)
+)
+async def on_master_date_view(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Date pressed on the dates view: show its slots with delete buttons.
+
+    Every stored slot is offered with its ``msched:delslot:<date>:<time>``
+    button; the "Добавить слот" button of the same keyboard asks for a new
+    time of this date (task #56).
+    """
+    date = callback.data[len(MSCHED_DATE_PREFIX):]
+    data = await state.get_data()
+    master_id = data.get("schedule_master_id")
+    if master_id is None or repo.get_master(master_id) is None:
+        await callback.answer("Сначала выберите мастера", show_alert=True)
+        return
+    await callback.message.edit_text(
+        f"Слоты на {date} (нажмите на слот, чтобы удалить):",
+        reply_markup=build_master_date_keyboard(repo, master_id, date),
+    )
+    await callback.answer()
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data.startswith(MSCHED_ADD_SLOT_PREFIX)
+)
+async def on_add_master_slot(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Добавить слот" on the slots view: ask for a new time of the date.
+
+    The date is taken from the callback data and remembered in the FSM
+    context, then the dialog moves to ``entering_time`` (task #56).
+    """
+    date = callback.data[len(MSCHED_ADD_SLOT_PREFIX):]
+    data = await state.get_data()
+    master_id = data.get("schedule_master_id")
+    if master_id is None or repo.get_master(master_id) is None:
+        await callback.answer("Сначала выберите мастера", show_alert=True)
+        return
+    await state.update_data(schedule_date=date)
+    await state.set_state(MasterStates.entering_time)
+    await callback.message.edit_text(
+        f"Введите время слота для {date} в формате ЧЧ:ММ (например, 10:00):"
+    )
+    await callback.answer()
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data.startswith(MSCHED_DEL_SLOT_PREFIX)
+)
+async def on_delete_master_slot(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Slot delete button: remove the slot and re-render the slots view.
+
+    The callback data is ``msched:delslot:<date>:<time>``; the removal goes
+    through ``repo.remove_master_slot`` and the slots view of the same date
+    is shown again with the remaining slots (task #56).
+    """
+    rest = callback.data[len(MSCHED_DEL_SLOT_PREFIX):]
+    date, _, time_slot = rest.partition(":")
+    data = await state.get_data()
+    master_id = data.get("schedule_master_id")
+    removed = (
+        master_id is not None
+        and repo.remove_master_slot(master_id, date, time_slot)
+    )
+    if not removed:
+        await callback.answer("Слот не найден", show_alert=True)
+        return
+    if repo.get_master_slots(master_id, date):
+        # the date still has slots: stay on the slots view
+        await callback.message.edit_text(
+            f"Слоты на {date} (нажмите на слот, чтобы удалить):",
+            reply_markup=build_master_date_keyboard(repo, master_id, date),
+        )
+    else:
+        # the date became empty: fall back to the dates view
+        await _show_master_dates(callback, repo, master_id)
+    await callback.answer("Слот удалён")
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data == MSCHED_BACK_TO_DATES
+)
+async def on_master_back_to_dates(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Назад" on the slots view: back to the master dates view (task #56)."""
+    data = await state.get_data()
+    master_id = data.get("schedule_master_id")
+    if master_id is None or repo.get_master(master_id) is None:
+        await callback.answer("Сначала выберите мастера", show_alert=True)
+        return
+    await _show_master_dates(callback, repo, master_id)
+    await callback.answer("Возврат к датам")
+
+
+@router.callback_query(
+    MasterStates.choosing_master, F.data == MSCHED_BACK_TO_MASTERS
+)
+async def on_master_back_to_masters(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Назад" on the dates view: back to the master selection (task #56).
+
+    The managed master is forgotten; picking another master (or the same
+    one again) restarts the schedule dialog from the selection keyboard.
+    """
+    await state.update_data(schedule_master_id=None, schedule_date=None)
+    await callback.message.edit_text(
+        "Выберите мастера:", reply_markup=build_masters_keyboard(repo)
+    )
+    await callback.answer("Возврат к мастерам")
