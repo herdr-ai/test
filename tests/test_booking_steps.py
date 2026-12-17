@@ -4,6 +4,8 @@ rollback handlers (task #38).
 
 from unittest.mock import MagicMock
 
+from aiogram.types import ReplyKeyboardMarkup
+
 from bot.handlers import (
     cmd_back,
     cmd_book,
@@ -18,7 +20,13 @@ from bot.handlers import (
     on_start_book,
     on_time_chosen,
 )
-from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES, CANCEL_INPUT, START_BOOK
+from bot.keyboards import (
+    BACK_TO_DATES,
+    BACK_TO_SERVICES,
+    CANCEL_INPUT,
+    REPLY_SHARE_CONTACT_TEXT,
+    START_BOOK,
+)
 from bot.repository import BookingRepository, Service
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
@@ -256,6 +264,70 @@ class TestCancelFromNameStep:
         )
 
         assert "отменён" in bot.last_text()
+
+
+class TestPhoneStepContactKeyboard:
+    """Task #55: the phone input step is rendered with the "Поделиться
+    контактом" reply keyboard; manual text input stays available."""
+
+    @staticmethod
+    def _reply_buttons(keyboard):
+        return [btn for row in keyboard.keyboard for btn in row]
+
+    async def _to_entering_phone(self, bot, state, repo):
+        await _to_entering_name(bot, state, repo)
+        await on_name_entered(message=make_message("Иван", bot), state=state)
+
+    async def test_phone_step_shares_contact_reply_keyboard(self, bot, state, repo):
+        await self._to_entering_phone(bot, state, repo)
+
+        share = bot.sent_messages()[-1]
+        assert isinstance(share.reply_markup, ReplyKeyboardMarkup)
+        buttons = self._reply_buttons(share.reply_markup)
+        assert len(buttons) == 1
+        assert buttons[0].text == REPLY_SHARE_CONTACT_TEXT
+        assert buttons[0].request_contact is True
+
+    async def test_phone_prompt_with_cancel_button_is_kept(self, bot, state, repo):
+        """Task #40 must survive task #55: the prompt still carries "Отмена"."""
+        await self._to_entering_phone(bot, state, repo)
+
+        prompt = bot.sent_messages()[-2]
+        assert "телефон" in prompt.text.lower()
+        callbacks = [
+            btn.callback_data
+            for row in prompt.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert callbacks == [CANCEL_INPUT]
+
+    async def test_manual_phone_input_completes_the_flow(self, bot, state, repo):
+        """Task #55: typing the phone by hand still reaches the card."""
+        await self._to_entering_phone(bot, state, repo)
+
+        await on_phone_entered(
+            message=make_message("8 (999) 123-45-67", bot),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        assert (await state.get_data())["phone"] == "+79991234567"
+        assert "+79991234567" in bot.sent_messages()[-1].text
+
+    async def test_back_from_confirming_resends_contact_keyboard(
+        self, bot, state, repo
+    ):
+        """Task #55: /back to the phone step re-offers the contact button."""
+        await _to_confirming(bot, state, repo)
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.entering_phone
+        share = bot.sent_messages()[-1]
+        assert isinstance(share.reply_markup, ReplyKeyboardMarkup)
+        buttons = self._reply_buttons(share.reply_markup)
+        assert buttons[0].request_contact is True
 
 
 class TestBackToServicesButton:

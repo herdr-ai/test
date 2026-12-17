@@ -22,6 +22,7 @@ from bot.keyboards import (
     REPLY_BOOKINGS_TEXT,
     REPLY_BOOK_TEXT,
     REPLY_HELP_TEXT,
+    REPLY_SHARE_CONTACT_TEXT,
     SLOTS_PER_ROW,
     build_dates_keyboard,
     build_services_keyboard,
@@ -32,6 +33,7 @@ from bot.keyboards import (
     edit_field_keyboard,
     main_menu_reply_keyboard,
     services_keyboard,
+    share_contact_reply_keyboard,
     slots_keyboard,
 )
 from bot.repository import Service, build_default_repository
@@ -315,6 +317,45 @@ class TestEditFieldKeyboard:
         kb = edit_field_keyboard()
         # 5 fields in rows of two + a trailing "Назад" row
         assert [len(row) for row in kb.inline_keyboard] == [2, 2, 1, 1]
+
+
+class TestShareContactReplyKeyboard:
+    """Task #55: the phone input step offers a "Поделиться контактом"
+    button that shares the user's Telegram contact."""
+
+    def _buttons(self, kb):
+        return [btn for row in kb.keyboard for btn in row]
+
+    def test_returns_reply_keyboard_markup(self):
+        kb = share_contact_reply_keyboard()
+        assert isinstance(kb, ReplyKeyboardMarkup)
+        assert not isinstance(kb, InlineKeyboardMarkup)
+
+    def test_single_button_with_request_contact(self):
+        kb = share_contact_reply_keyboard()
+        buttons = self._buttons(kb)
+        assert len(buttons) == 1
+        assert isinstance(buttons[0], KeyboardButton)
+        assert buttons[0].request_contact is True
+
+    def test_button_text_names_contact_sharing(self):
+        kb = share_contact_reply_keyboard()
+        text = self._buttons(kb)[0].text
+        assert "Поделиться контактом" in text
+        assert text == REPLY_SHARE_CONTACT_TEXT
+
+    def test_resize_keyboard_enabled(self):
+        assert share_contact_reply_keyboard().resize_keyboard is True
+
+    def test_keyboard_is_one_time(self):
+        assert share_contact_reply_keyboard().one_time_keyboard is True
+
+    def test_no_inline_keyboard_buttons(self):
+        kb = share_contact_reply_keyboard()
+        assert all(
+            not isinstance(btn, InlineKeyboardButton)
+            for btn in self._buttons(kb)
+        )
 
 
 class TestMainMenuReplyKeyboard:

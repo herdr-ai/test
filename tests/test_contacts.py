@@ -1,12 +1,23 @@
 """Tests for contact validation and the name/phone input steps (stage 4)."""
 
 import pytest
+from aiogram.types import ReplyKeyboardMarkup, ReplyKeyboardRemove
 
-from bot.handlers import on_cancel_input, on_name_entered, on_phone_entered
-from bot.keyboards import CANCEL_INPUT
+from bot.handlers import (
+    on_cancel_input,
+    on_name_entered,
+    on_phone_contact_shared,
+    on_phone_entered,
+)
+from bot.keyboards import CANCEL_INPUT, REPLY_SHARE_CONTACT_TEXT
 from bot.states import BookingStates
 from bot.validation import validate_name, validate_phone
-from tests.conftest import current_state, make_callback, make_message
+from tests.conftest import (
+    current_state,
+    make_callback,
+    make_contact_message,
+    make_message,
+)
 
 
 class TestValidateName:
@@ -104,19 +115,27 @@ class TestNameStep:
         assert callbacks == [CANCEL_INPUT]
 
     async def test_phone_prompt_carries_cancel_button(self, bot, state):
-        """Task #40: the phone step shows the "Отмена" button."""
+        """Task #40: the phone step shows the "Отмена" button; task #55:
+        the step also carries the "Поделиться контактом" reply keyboard."""
         await self._setup(bot, state)
         message = make_message("Иван", bot)
 
         await on_name_entered(message=message, state=state)
 
-        sent = bot.sent_messages()[-1]
+        # the prompt with the inline "Отмена" button...
+        prompt = bot.sent_messages()[-2]
         callbacks = [
             btn.callback_data
-            for row in sent.reply_markup.inline_keyboard
+            for row in prompt.reply_markup.inline_keyboard
             for btn in row
         ]
         assert callbacks == [CANCEL_INPUT]
+        # ...followed by the share-contact reply keyboard (task #55)
+        share = bot.sent_messages()[-1]
+        buttons = [btn for row in share.reply_markup.keyboard for btn in row]
+        assert len(buttons) == 1
+        assert buttons[0].text == REPLY_SHARE_CONTACT_TEXT
+        assert buttons[0].request_contact is True
 
 
 class TestCancelInputButton:
@@ -218,6 +237,93 @@ class TestCancelHandlerRegistration:
         state_filters = [f for f in filters if isinstance(f, StateFilter)]
         assert len(state_filters) == 1
         assert len(state_filters[0].states) == 2
+
+
+class TestPhoneContactSharing:
+    """Task #55: the phone input step accepts a shared contact.
+
+    The contact message is processed by ``on_phone_contact_shared``:
+    the phone number is taken from ``message.contact.phone_number``,
+    normalized/validated through ``bot.validation.validate_phone``,
+    the reply keyboard is removed with ``ReplyKeyboardRemove`` and the
+    confirmation card is shown. Manual text input is preserved.
+    """
+
+    async def _setup(self, bot, state):
+        await state.set_state(BookingStates.entering_phone)
+        await state.update_data(
+            service_id="haircut",
+            date="2026-01-10",
+            time="12:00",
+            name="Иван",
+        )
+
+    @staticmethod
+    def _removed_keyboard_messages(bot):
+        return [
+            m
+            for m in bot.sent_messages()
+            if isinstance(m.reply_markup, ReplyKeyboardRemove)
+        ]
+
+    async def test_valid_contact_shows_confirmation_card(self, bot, state, repo):
+        await self._setup(bot, state)
+        message = make_contact_message("+79991234567", bot)
+
+        await on_phone_contact_shared(message=message, state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.confirming
+        assert (await state.get_data())["phone"] == "+79991234567"
+        text = bot.last_text()
+        assert "+79991234567" in text
+        assert "Стрижка" in text
+        # nothing is saved before the client confirms (task #36)
+        assert repo.get_bookings() == []
+
+    async def test_contact_phone_is_normalized_via_validation(self, bot, state, repo):
+        await self._setup(bot, state)
+        message = make_contact_message("8 (999) 123-45-67", bot)
+
+        await on_phone_contact_shared(message=message, state=state, repo=repo)
+
+        assert (await state.get_data())["phone"] == validate_phone("89991234567")
+        assert (await state.get_data())["phone"] == "+79991234567"
+
+    async def test_contact_keyboard_removed_with_reply_keyboard_remove(self, bot, state, repo):
+        await self._setup(bot, state)
+        message = make_contact_message("+79991234567", bot)
+
+        await on_phone_contact_shared(message=message, state=state, repo=repo)
+
+        removed = self._removed_keyboard_messages(bot)
+        assert len(removed) == 1
+        # the removal happens before the confirmation card
+        assert bot.sent_messages().index(removed[0]) < len(bot.sent_messages()) - 1
+
+    async def test_invalid_contact_phone_reasks_and_keeps_state(self, bot, state, repo):
+        await self._setup(bot, state)
+        message = make_contact_message("123", bot)
+
+        await on_phone_contact_shared(message=message, state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.entering_phone
+        assert "phone" not in await state.get_data()
+        assert "телефон" in bot.last_text().lower()
+        assert repo.get_bookings() == []
+        # no confirmation card is produced for an invalid contact
+        assert self._removed_keyboard_messages(bot) == []
+
+    async def test_manual_text_input_still_works(self, bot, state, repo):
+        """Task #55: typing the phone by hand remains an alternative
+        to the "Поделиться контактом" button."""
+        await self._setup(bot, state)
+        message = make_message("+79991234567", bot)
+
+        await on_phone_entered(message=message, state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.confirming
+        assert (await state.get_data())["phone"] == "+79991234567"
+        assert "+79991234567" in bot.last_text()
 
 
 class TestPhoneStep:
