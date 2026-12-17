@@ -5,7 +5,9 @@ Reply keyboard of command buttons since task #46.
 """
 
 import math
-from typing import Iterable, List
+from calendar import monthrange
+from datetime import date
+from typing import Iterable, List, Optional
 
 from aiogram.types import (
     InlineKeyboardButton,
@@ -111,6 +113,36 @@ MSCHED_BACK_TO_DATES = "msched:dates"
 #: the master selection (task #56).
 MSCHED_BACK_TO_MASTERS = "msched:masters"
 
+#: Callback data prefix of the month navigation buttons on the inline
+#: calendar (task #58): ``cal:month:<year>:<month>`` switches the calendar
+#: to the given month.
+CAL_MONTH_PREFIX = "cal:month"
+
+#: Callback data prefix of the day buttons on the inline calendar
+#: (task #58): ``cal:date:<YYYY-MM-DD>`` picks the given day.
+CAL_DATE_PREFIX = "cal:date"
+
+#: Weekday labels of the calendar header row, Monday first.
+CALENDAR_WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+
+#: Russian month names of the calendar header, indexed by month number
+#: (position 0 is a placeholder so ``CALENDAR_MONTH_NAMES[month]`` works).
+CALENDAR_MONTH_NAMES = (
+    "",
+    "Январь",
+    "Февраль",
+    "Март",
+    "Апрель",
+    "Май",
+    "Июнь",
+    "Июль",
+    "Август",
+    "Сентябрь",
+    "Октябрь",
+    "Ноябрь",
+    "Декабрь",
+)
+
 
 def _back_button(callback_data: str) -> InlineKeyboardButton:
     """The shared "Назад" button used on steps after the first one (task #37)."""
@@ -179,6 +211,127 @@ def dates_keyboard(
         )
     if navigation:
         rows.append(navigation)
+    # Task #37: the dates step is not the first one, add a "Назад" button.
+    rows.append([_back_button(BACK_TO_SERVICES)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# -- Inline calendar, task #58 -------------------------------------------------
+
+
+def _parse_iso_date(value: str) -> Optional[date]:
+    """Parse a ``YYYY-MM-DD`` string, returning ``None`` when invalid."""
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def master_bookable_dates(
+    repo: BookingRepository, master_id: str, today: Optional[date] = None
+) -> List[str]:
+    """Working dates of the master a client may book, sorted ascending.
+
+    Task #58: a date is bookable when the master actually works it (the
+    date is in his schedule), it still has at least one free time slot and
+    it is not in the past — ``today`` (the current day included) or later.
+    Dates are taken from ``repo.get_master_dates`` and filtered by
+    ``repo.get_master_slots``; an unknown master yields an empty list.
+    """
+    if today is None:
+        today = date.today()
+    bookable: List[str] = []
+    for day in repo.get_master_dates(master_id):
+        parsed = _parse_iso_date(day)
+        if parsed is None or parsed < today:
+            continue
+        if repo.get_master_slots(master_id, day):
+            bookable.append(day)
+    return bookable
+
+
+def calendar_keyboard(
+    repo: BookingRepository,
+    master_id: str,
+    month: Optional[date] = None,
+    today: Optional[date] = None,
+) -> InlineKeyboardMarkup:
+    """Inline month calendar of the master's bookable dates (task #58).
+
+    The calendar is a week grid (Monday first) under a header row showing
+    the month name and year, with «/» month navigation buttons carrying
+    ``cal:month:<year>:<month>`` callbacks. Only the master's working
+    dates that still have free slots and are not in the past (see
+    :func:`master_bookable_dates`) are clickable — they carry
+    ``cal:date:<YYYY-MM-DD>`` callback data; every other day (weekend off,
+    past, fully booked or simply not in the master's schedule) is rendered
+    as a plain non-clickable button. ``month`` is any day of the month to
+    display (defaults to the month of the master's earliest bookable date,
+    or the current month when he has none); ``today`` defaults to the
+    current date and is the cutoff for past days. The trailing "Назад"
+    button (task #37 rule) returns to the services list.
+    """
+    if today is None:
+        today = date.today()
+    bookable = set(master_bookable_dates(repo, master_id, today))
+
+    if month is None:
+        earliest = master_bookable_dates(repo, master_id, today)
+        if earliest:
+            first = _parse_iso_date(earliest[0])
+            month = date(first.year, first.month, 1)
+        else:
+            month = date(today.year, today.month, 1)
+    year, mon = month.year, month.month
+
+    rows: List[List[InlineKeyboardButton]] = []
+
+    # -- header row: « prev month, "Месяц Год" title, next month » ----------
+    navigation: List[InlineKeyboardButton] = []
+    if (year, mon) > (today.year, today.month):
+        prev_year, prev_mon = (year - 1, 12) if mon == 1 else (year, mon - 1)
+        navigation.append(
+            InlineKeyboardButton(
+                text="«",
+                callback_data=f"{CAL_MONTH_PREFIX}:{prev_year}:{prev_mon}",
+            )
+        )
+    navigation.append(
+        InlineKeyboardButton(text=f"{CALENDAR_MONTH_NAMES[mon]} {year}")
+    )
+    next_year, next_mon = (year + 1, 1) if mon == 12 else (year, mon + 1)
+    navigation.append(
+        InlineKeyboardButton(
+            text="»",
+            callback_data=f"{CAL_MONTH_PREFIX}:{next_year}:{next_mon}",
+        )
+    )
+    rows.append(navigation)
+
+    # -- weekday labels row (not clickable) ----------------------------------
+    rows.append([InlineKeyboardButton(text=label) for label in CALENDAR_WEEKDAYS])
+
+    # -- week grid: blank padding cells plus the days of the month ----------
+    cells: List[str] = [""] * month.weekday()
+    cells += [str(day) for day in range(1, monthrange(year, mon)[1] + 1)]
+    cells += [""] * (-len(cells) % 7)
+    for start in range(0, len(cells), 7):
+        row: List[InlineKeyboardButton] = []
+        for cell in cells[start : start + 7]:
+            if not cell:
+                row.append(InlineKeyboardButton(text=" "))
+                continue
+            iso = f"{year:04d}-{mon:02d}-{int(cell):02d}"
+            if iso in bookable:
+                row.append(
+                    InlineKeyboardButton(
+                        text=cell, callback_data=f"{CAL_DATE_PREFIX}:{iso}"
+                    )
+                )
+            else:
+                row.append(InlineKeyboardButton(text=cell))
+        rows.append(row)
+
     # Task #37: the dates step is not the first one, add a "Назад" button.
     rows.append([_back_button(BACK_TO_SERVICES)])
     return InlineKeyboardMarkup(inline_keyboard=rows)

@@ -13,9 +13,9 @@ from bot.handlers import (
     on_back_from_edit,
     on_back_from_edit_menu,
     on_booking_master_chosen,
+    on_calendar_date,
     on_cancel_chosen,
     on_confirm_chosen,
-    on_date_chosen,
     on_date_chosen_edit,
     on_edit_field,
     on_name_edited,
@@ -61,8 +61,11 @@ async def _to_confirming(bot, state, repo):
         state=state,
         repo=repo,
     )
-    await on_date_chosen(
-        callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
+    # task #58: the date is picked on the master's inline calendar
+    await on_calendar_date(
+        callback=make_callback(
+            "cal:date:2026-01-10", bot, make_message("(kb)", bot)
+        ),
         state=state,
         repo=repo,
     )

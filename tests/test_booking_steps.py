@@ -12,9 +12,9 @@ from bot.handlers import (
     on_back_to_dates,
     on_back_to_services,
     on_booking_master_chosen,
+    on_calendar_date,
+    on_calendar_month,
     on_cancel_input,
-    on_date_chosen,
-    on_dates_page,
     on_name_entered,
     on_phone_entered,
     on_service_chosen,
@@ -63,11 +63,15 @@ async def _to_choosing_date(bot, state, repo):
 
 
 async def _to_choosing_time(bot, state, repo):
-    """Drive the FSM up to the choosing_time state."""
+    """Drive the FSM up to the choosing_time state.
+
+    Task #58: the date is picked on the inline calendar, so the press is
+    a ``cal:date:<date>`` callback.
+    """
     await _to_choosing_date(bot, state, repo)
     cb_msg = make_message("(kb)", bot)
-    await on_date_chosen(
-        callback=make_callback("date:2026-01-10", bot, cb_msg),
+    await on_calendar_date(
+        callback=make_callback("cal:date:2026-01-10", bot, cb_msg),
         state=state,
         repo=repo,
     )
@@ -95,26 +99,28 @@ def _callbacks(keyboard) -> list:
     return [btn.callback_data for row in keyboard.inline_keyboard for btn in row]
 
 
-class TestDateChosen:
-    async def test_slots_fetched_from_repository(self, bot, state, repo):
+class TestCalendarDateChosen:
+    """Task #58: pressing a day on the inline calendar picks the date."""
+
+    async def test_slots_fetched_from_the_master_schedule(self, bot, state, repo):
         await _to_choosing_date(bot, state, repo)
         spy = MagicMock(wraps=repo)
         cb_msg = make_message("(kb)", bot)
 
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-11", bot, cb_msg),
+        await on_calendar_date(
+            callback=make_callback("cal:date:2026-01-11", bot, cb_msg),
             state=state,
             repo=spy,
         )
 
-        spy.get_slots.assert_called_once_with("2026-01-11")
+        spy.get_master_slots.assert_called_with("ivan", "2026-01-11")
 
     async def test_date_saved_and_state_moves_to_time(self, bot, state, repo):
         await _to_choosing_date(bot, state, repo)
         cb_msg = make_message("(kb)", bot)
 
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-11", bot, cb_msg),
+        await on_calendar_date(
+            callback=make_callback("cal:date:2026-01-11", bot, cb_msg),
             state=state,
             repo=repo,
         )
@@ -126,12 +132,12 @@ class TestDateChosen:
             "date": "2026-01-11",
         }
 
-    async def test_shown_slots_match_repository(self, bot, state, repo):
+    async def test_shown_slots_are_the_masters_free_ones(self, bot, state, repo):
         await _to_choosing_date(bot, state, repo)
         cb_msg = make_message("(kb)", bot)
 
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-11", bot, cb_msg),
+        await on_calendar_date(
+            callback=make_callback("cal:date:2026-01-11", bot, cb_msg),
             state=state,
             repo=repo,
         )
@@ -143,29 +149,27 @@ class TestDateChosen:
             for row in edited.reply_markup.inline_keyboard
             for btn in row
         ]
-        # 2026-01-11 has an extra 18:00 slot in the default repository,
-        # plus a trailing "Назад" button (task #37)
+        # Иван's own slots on 2026-01-11 (10:00 and 14:00), plus the
+        # trailing "Назад" button (task #37)
         assert callbacks == [
             "time:10:00",
-            "time:12:00",
-            "time:15:00",
-            "time:18:00",
+            "time:14:00",
             "back:dates",
         ]
 
-    async def test_date_without_slots_shows_alert(self, bot, state, repo):
+    async def test_unbookable_date_shows_alert(self, bot, state, repo):
         from aiogram.methods import AnswerCallbackQuery
 
         empty_repo = BookingRepository()
         empty_repo.add_service(Service("haircut", "Стрижка", 1500))
         # task #57: the service needs at least one master to be bookable
         empty_repo.add_master(Master("ivan", "Иван", ("haircut",)))
-        empty_repo.add_slot("2026-02-01", "10:00")  # has dates but this one is empty
+        # the master has no schedule at all, so no date is bookable
         await _to_choosing_date(bot, state, empty_repo)
         cb_msg = make_message("(kb)", bot)
 
-        await on_date_chosen(
-            callback=make_callback("date:2026-03-01", bot, cb_msg),
+        await on_calendar_date(
+            callback=make_callback("cal:date:2026-03-01", bot, cb_msg),
             state=state,
             repo=empty_repo,
         )
@@ -174,42 +178,92 @@ class TestDateChosen:
         answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
         assert answers[-1].show_alert is True
 
+    async def test_past_date_is_rejected(self, bot, state, repo):
+        """Task #58: a working day in the past is never bookable."""
+        from aiogram.methods import AnswerCallbackQuery
 
-class TestDatesPage:
-    async def test_pagination_switches_page(self, bot, state, repo):
+        # 2026-01-05 lies before the pinned "today" (2026-01-09)
+        repo.add_master_slot("ivan", "2026-01-05", "10:00")
         await _to_choosing_date(bot, state, repo)
         cb_msg = make_message("(kb)", bot)
 
-        await on_dates_page(
-            callback=make_callback("dates_page:1", bot, cb_msg), repo=repo
+        await on_calendar_date(
+            callback=make_callback("cal:date:2026-01-05", bot, cb_msg),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_date
+        assert "date" not in await state.get_data()
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers[-1].show_alert is True
+
+
+class TestCalendarMonthNavigation:
+    """Task #58: the «/» buttons switch the calendar month."""
+
+    async def test_month_switch_updates_the_calendar(self, bot, state, repo):
+        await _to_choosing_date(bot, state, repo)
+        cb_msg = make_message("(kb)", bot)
+
+        await on_calendar_month(
+            callback=make_callback("cal:month:2026:2", bot, cb_msg),
+            state=state,
+            repo=repo,
         )
 
         edited = bot.edited_messages()[-1]
+        texts = [btn.text for row in edited.reply_markup.inline_keyboard for btn in row]
+        assert "Февраль 2026" in texts
         callbacks = [
             btn.callback_data
             for row in edited.reply_markup.inline_keyboard
             for btn in row
         ]
-        assert "date:2026-01-10" not in callbacks
-        assert "dates_page:0" in callbacks
+        # February has no bookable dates for Иван, but both neighbours
+        # become reachable
+        assert not any(c and c.startswith("cal:date:") for c in callbacks)
+        assert "cal:month:2026:1" in callbacks
+        assert "cal:month:2026:3" in callbacks
 
-    async def test_pagination_keeps_fsm_state(self, bot, state, repo):
+    async def test_month_switch_keeps_fsm_state(self, bot, state, repo):
         await _to_choosing_date(bot, state, repo)
+        before = await state.get_data()
         cb_msg = make_message("(kb)", bot)
 
-        await on_dates_page(
-            callback=make_callback("dates_page:1", bot, cb_msg), repo=repo
+        await on_calendar_month(
+            callback=make_callback("cal:month:2026:2", bot, cb_msg),
+            state=state,
+            repo=repo,
         )
 
         assert await current_state(state) == BookingStates.choosing_date
+        assert await state.get_data() == before
+
+    async def test_invalid_month_shows_alert(self, bot, state, repo):
+        from aiogram.methods import AnswerCallbackQuery
+
+        await _to_choosing_date(bot, state, repo)
+        cb_msg = make_message("(kb)", bot)
+
+        await on_calendar_month(
+            callback=make_callback("cal:month:2026:13", bot, cb_msg),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_date
+        answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
+        assert answers[-1].show_alert is True
 
 
 class TestTimeChosen:
     async def _to_choosing_time(self, bot, state, repo):
         await _to_choosing_date(bot, state, repo)
         cb_msg = make_message("(kb)", bot)
-        await on_date_chosen(
-            callback=make_callback("date:2026-01-10", bot, cb_msg),
+        # task #58: the date is picked on the inline calendar
+        await on_calendar_date(
+            callback=make_callback("cal:date:2026-01-10", bot, cb_msg),
             state=state,
             repo=repo,
         )
@@ -403,6 +457,14 @@ class TestMasterSelectionStep:
         edited = bot.edited_messages()[-1]
         assert "Мастер: Иван" in edited.text
         assert "Выберите дату" in edited.text
+        # task #58: the dates step is rendered as the master's calendar
+        callbacks = [
+            btn.callback_data
+            for row in edited.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert "cal:date:2026-01-10" in callbacks
+        assert "cal:month:2026:2" in callbacks
 
     async def test_master_of_another_service_is_rejected(self, bot, state, repo):
         from aiogram.methods import AnswerCallbackQuery
@@ -541,11 +603,14 @@ class TestBackToDatesButton:
 
         edited = bot.edited_messages()[-1]
         assert "Выберите дату" in edited.text
-        # the dates keyboard carries its own "Назад" button (task #37)
-        assert _callbacks(edited.reply_markup) == [
-            "date:2026-01-10",
-            "date:2026-01-11",
-            "dates_page:1",
+        # task #58: the dates step comes back as the master's calendar —
+        # the clickable callbacks are the month navigation, the bookable
+        # days and the "Назад" button of task #37
+        assert [c for c in _callbacks(edited.reply_markup) if c] == [
+            "cal:month:2026:2",
+            "cal:date:2026-01-10",
+            "cal:date:2026-01-11",
+            "cal:date:2026-01-12",
             BACK_TO_SERVICES,
         ]
 

@@ -97,6 +97,22 @@ def _clean_admin_chat(monkeypatch):
     monkeypatch.delenv("ADMIN_CHAT_ID", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _fixed_calendar_today(monkeypatch):
+    """Pin the inline calendar's "today" to a fixed date (task #58).
+
+    The demo repository schedules the masters in January 2026 and the
+    calendar only offers dates that are not in the past, so "today" is
+    frozen just before the first demo date: the suite then behaves the
+    same no matter which day it is run on.
+    """
+    from datetime import date as _date
+
+    import bot.handlers as handlers_module
+
+    monkeypatch.setattr(handlers_module, "_today", lambda: _date(2026, 1, 9))
+
+
 @pytest.fixture
 def bot() -> FakeBot:
     return FakeBot()
