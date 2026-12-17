@@ -19,9 +19,16 @@ class BookingStates(StatesGroup):
     from the confirmation card. Pressing "Изменить" first moves the dialog
     to ``choosing_edit_field`` (the field selection menu), and only the
     field pressed there opens the matching ``editing_*`` substate.
+
+    Task #57: the flow gains a master selection step between the service
+    and the date: choosing_service -> choosing_master -> choosing_date.
+    The client only sees the masters who provide the chosen service, and
+    the picked ``master_id`` is kept in the FSM context until the booking
+    is confirmed.
     """
 
     choosing_service = State()
+    choosing_master = State()
     choosing_date = State()
     choosing_time = State()
     entering_name = State()

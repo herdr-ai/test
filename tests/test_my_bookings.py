@@ -14,6 +14,7 @@ def _booking(
     phone: str = "+79991234567",
     user_id: int = 42,
     status: str = "confirmed",
+    master_id: str | None = None,
 ) -> Booking:
     """A confirmed booking with sensible defaults (overridable per test)."""
     return Booking(
@@ -26,6 +27,7 @@ def _booking(
         phone=phone,
         user_id=user_id,
         status=status,
+        master_id=master_id,
     )
 
 
@@ -153,6 +155,86 @@ class TestMyBookingsCommand:
         await cmd_my_bookings(message=message, repo=repo)
 
         assert "нет" in bot.last_text()
+
+
+class TestGetMasterName:
+    """Repository side: repo.get_master_name (task #57, read of the master)."""
+
+    def test_returns_name_of_a_known_master(self):
+        repo = build_default_repository()
+
+        assert repo.get_master_name("ivan") == "Иван"
+        assert repo.get_master_name("semen") == "Семён"
+
+    def test_none_for_missing_or_unknown_id(self):
+        repo = build_default_repository()
+
+        assert repo.get_master_name(None) is None
+        assert repo.get_master_name("ghost") is None
+
+    def test_master_of_a_saved_booking_can_be_resolved(self):
+        repo = build_default_repository()
+        repo.save_booking(_booking(master_id="semen"))
+
+        stored = repo.get_user_bookings(42)[0]
+        assert repo.get_master_name(stored.master_id) == "Семён"
+
+
+class TestMasterInMyBookings:
+    """Handler side: the master of a booking in the /my_bookings list (task #57)."""
+
+    async def test_master_name_is_listed(self, bot):
+        repo = build_default_repository()
+        repo.save_booking(_booking(master_id="ivan"))
+        message = make_message("/my_bookings", bot, user_id=42)
+
+        await cmd_my_bookings(message=message, repo=repo)
+
+        text = bot.last_text()
+        assert "Стрижка" in text
+        assert "Мастер: Иван" in text
+
+    async def test_booking_without_master_has_no_master_line(self, bot):
+        repo = BookingRepository()
+        repo.save_booking(_booking())
+        message = make_message("/my_bookings", bot, user_id=42)
+
+        await cmd_my_bookings(message=message, repo=repo)
+
+        text = bot.last_text()
+        assert "Стрижка" in text
+        assert "Мастер" not in text
+
+    async def test_unknown_master_does_not_break_the_list(self, bot):
+        repo = BookingRepository()
+        repo.save_booking(_booking(master_id="ghost"))
+        message = make_message("/my_bookings", bot, user_id=42)
+
+        await cmd_my_bookings(message=message, repo=repo)
+
+        text = bot.last_text()
+        assert "Стрижка" in text
+        assert "Мастер" not in text
+
+    async def test_master_is_listed_per_booking(self, bot):
+        repo = build_default_repository()
+        repo.save_booking(_booking(date="2026-01-10", time="10:00", master_id="ivan"))
+        repo.save_booking(
+            _booking(
+                service_title="Окрашивание",
+                price=3500,
+                date="2026-01-11",
+                time="12:00",
+                master_id="semen",
+            )
+        )
+        message = make_message("/my_bookings", bot, user_id=42)
+
+        await cmd_my_bookings(message=message, repo=repo)
+
+        text = bot.last_text()
+        assert "Мастер: Иван" in text
+        assert "Мастер: Семён" in text
 
 
 class TestMyBookingsRegistration:

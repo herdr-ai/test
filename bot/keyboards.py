@@ -131,6 +131,28 @@ def services_keyboard(services: Iterable[Service]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def service_masters_keyboard(masters: Iterable[Master]) -> InlineKeyboardMarkup:
+    """One button per master of the chosen service (task #57).
+
+    Shown on the master selection step that follows the service choice:
+    the ``masters`` iterable must already be filtered by the chosen
+    service (handlers pass ``repo.get_masters_by_service(service_id)``).
+    Every button carries ``master:<master_id>`` as its callback data and
+    shows the master's name; the trailing "Назад" button (task #37 rule:
+    every step but the first one) returns to the services list.
+    """
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=master.name, callback_data=f"{MASTER_PREFIX}{master.id}"
+            )
+        ]
+        for master in masters
+    ]
+    rows.append([_back_button(BACK_TO_SERVICES)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def dates_keyboard(
     dates: Iterable[str],
     page: int = 0,
@@ -299,6 +321,18 @@ def slots_keyboard(slots: Iterable[str]) -> InlineKeyboardMarkup:
 
 def build_services_keyboard(repo: BookingRepository) -> InlineKeyboardMarkup:
     return services_keyboard(repo.get_services())
+
+
+def build_service_masters_keyboard(
+    repo: BookingRepository, service_id: str
+) -> InlineKeyboardMarkup:
+    """Master selection keyboard for the chosen service (task #57).
+
+    Filters the registered masters down to the ones who provide
+    ``service_id`` via ``repo.get_masters_by_service`` before building the
+    buttons, so a master never appears for a service he does not perform.
+    """
+    return service_masters_keyboard(repo.get_masters_by_service(service_id))
 
 
 def build_dates_keyboard(repo: BookingRepository, page: int = 0) -> InlineKeyboardMarkup:

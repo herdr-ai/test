@@ -40,6 +40,7 @@ from bot.keyboards import (
     build_master_date_keyboard,
     build_master_dates_keyboard,
     build_masters_keyboard,
+    build_service_masters_keyboard,
     build_services_keyboard,
     build_slots_keyboard,
     cancel_bookings_keyboard,
@@ -61,10 +62,20 @@ def _service_line(service) -> str:
     return f"{service.title} — {service.price} ₽"
 
 
-def _booking_details(service, date: str, time: str, name: str, phone: str) -> str:
-    """Shared textual details of a booking (card, user and admin messages)."""
+def _booking_details(
+    service, date: str, time: str, name: str, phone: str,
+    master_name: str | None = None,
+) -> str:
+    """Shared textual details of a booking (card, user and admin messages).
+
+    Task #57: the master of the booking is rendered right below the
+    service line whenever it is known (``master_name`` is not None);
+    bookings not tied to a master keep the old five-line layout.
+    """
+    master_line = f"Мастер: {master_name}\n" if master_name else ""
     return (
         f"Услуга: {_service_line(service)}\n"
+        f"{master_line}"
         f"Дата: {date}\n"
         f"Время: {time}\n"
         f"Имя: {name}\n"
@@ -91,8 +102,10 @@ async def _redisplay_confirmation(
     """
     data = await state.get_data()
     service = repo.get_service(data["service_id"])
+    master_name = repo.get_master_name(data.get("master_id"))
     details = _booking_details(
-        service, data["date"], data["time"], data["name"], data["phone"]
+        service, data["date"], data["time"], data["name"], data["phone"],
+        master_name=master_name,
     )
     await state.set_state(BookingStates.confirming)
     await message.answer(
@@ -214,11 +227,16 @@ async def cmd_my_bookings(message: Message, repo: BookingRepository) -> None:
         )
         return
 
-    lines = [
-        f"{index}. {booking.service_title} — {booking.price} ₽\n"
-        f"   {booking.date} в {booking.time}"
-        for index, booking in enumerate(bookings, start=1)
-    ]
+    lines = []
+    for index, booking in enumerate(bookings, start=1):
+        lines.append(
+            f"{index}. {booking.service_title} — {booking.price} ₽\n"
+            f"   {booking.date} в {booking.time}"
+        )
+        # task #57: the master of the booking is listed right below it
+        master_name = repo.get_master_name(booking.master_id)
+        if master_name:
+            lines.append(f"   Мастер: {master_name}")
     await message.answer(
         "Ваши активные записи:\n" + "\n".join(lines),
         reply_markup=cancel_bookings_keyboard(bookings),
@@ -271,16 +289,67 @@ async def on_reply_help(message: Message, repo: BookingRepository) -> None:
 async def on_service_chosen(
     callback: CallbackQuery, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """Save the chosen service into FSM context and ask for a date."""
+    """Save the chosen service and ask for one of its masters (task #57).
+
+    The next step is the master selection: only the masters who provide
+    the chosen service are shown (``repo.get_masters_by_service``), and a
+    service no master provides cannot be booked — the dialog stays on the
+    services list in that case.
+    """
     service_id = callback.data.split(":", 1)[1]
     service = repo.get_service(service_id)
     if service is None:
         await callback.answer("Такой услуги нет", show_alert=True)
         return
+    if not repo.get_masters_by_service(service.id):
+        await callback.answer(
+            "Для этой услуги пока нет мастеров", show_alert=True
+        )
+        return
     await state.update_data(service_id=service.id)
+    await state.set_state(BookingStates.choosing_master)
+    await callback.message.edit_text(
+        f"Услуга: {_service_line(service)}\nВыберите мастера:",
+        reply_markup=build_service_masters_keyboard(repo, service.id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(
+    BookingStates.choosing_master, F.data.startswith(MASTER_PREFIX)
+)
+async def on_booking_master_chosen(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Master pressed on the selection keyboard: save it and ask for a date.
+
+    Task #57: the master must provide the chosen service — the very filter
+    the selection keyboard was built with — otherwise the press is
+    rejected with an alert. When the service was edited from the
+    confirmation card (all the remaining fields are already collected),
+    the picked master simply returns the dialog to the card instead of
+    restarting the flow at the dates step.
+    """
+    master_id = callback.data.split(":", 1)[1]
+    data = await state.get_data()
+    service = repo.get_service(data.get("service_id", ""))
+    if service is None or not any(
+        master.id == master_id
+        for master in repo.get_masters_by_service(service.id)
+    ):
+        await callback.answer(
+            "Такой мастер не работает с этой услугой", show_alert=True
+        )
+        return
+    await state.update_data(master_id=master_id)
+    if {"date", "time", "name", "phone"} <= data.keys():
+        # service edited on the confirmation card: back to the card (task #42)
+        await _redisplay_confirmation(callback.message, state, repo)
+        await callback.answer("Мастер обновлён")
+        return
     await state.set_state(BookingStates.choosing_date)
     await callback.message.edit_text(
-        f"Услуга: {_service_line(service)}\nВыберите дату:",
+        f"Мастер: {repo.get_master_name(master_id)}\nВыберите дату:",
         reply_markup=build_dates_keyboard(repo),
     )
     await callback.answer()
@@ -430,6 +499,7 @@ async def on_confirm_chosen(
     """Save the confirmed booking, notify the user and the admin chat."""
     data = await state.get_data()
     service = repo.get_service(data["service_id"])
+    master_id = data.get("master_id")
     booking = Booking(
         service_id=service.id,
         service_title=service.title,
@@ -440,12 +510,14 @@ async def on_confirm_chosen(
         phone=data["phone"],
         user_id=callback.from_user.id if callback.from_user else None,
         status="confirmed",
+        master_id=master_id,
     )
     repo.save_booking(booking)
     await state.clear()
 
     details = _booking_details(
-        service, booking.date, booking.time, booking.name, booking.phone
+        service, booking.date, booking.time, booking.name, booking.phone,
+        master_name=repo.get_master_name(master_id),
     )
     await callback.message.edit_text(f"Готово! Запись подтверждена:\n{details}")
     await callback.answer("Запись подтверждена")
@@ -534,7 +606,15 @@ async def on_cancel_booking(callback: CallbackQuery, repo: BookingRepository) ->
 #: FSM data keys owned by each step; they are dropped when the dialog rolls
 #: back to the given step so no stale answers survive the rollback.
 _ROLLBACK_DATA_KEYS = {
-    BookingStates.choosing_service: ("service_id", "date", "time", "name", "phone"),
+    BookingStates.choosing_service: (
+        "service_id",
+        "master_id",
+        "date",
+        "time",
+        "name",
+        "phone",
+    ),
+    BookingStates.choosing_master: ("master_id", "date", "time", "name", "phone"),
     BookingStates.choosing_date: ("date", "time", "name", "phone"),
     BookingStates.choosing_time: ("time", "name", "phone"),
     BookingStates.entering_name: ("name", "phone"),
@@ -568,15 +648,18 @@ def _time_step(repo: BookingRepository, date: str):
     )
 
 
-@router.callback_query(BookingStates.choosing_date, F.data == BACK_TO_SERVICES)
+@router.callback_query(
+    StateFilter(BookingStates.choosing_date, BookingStates.choosing_master),
+    F.data == BACK_TO_SERVICES,
+)
 async def on_back_to_services(
     callback: CallbackQuery, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """"Назад" button on the dates step: roll the FSM back to services.
+    """"Назад" button on the dates or master step: roll back to services.
 
     The FSM state returns to ``choosing_service``, the data collected on the
-    way back is dropped and the services prompt with its keyboard is resent
-    (task #38).
+    way back (including the picked master, task #57) is dropped and the
+    services prompt with its keyboard is resent (task #38).
     """
     await _rollback_data(state, BookingStates.choosing_service)
     await state.set_state(BookingStates.choosing_service)
@@ -610,8 +693,11 @@ async def cmd_back(
 
     Works from every state of the booking flow except the first one:
     confirming -> entering_phone -> entering_name -> choosing_time
-    -> choosing_date -> choosing_service. The prompt text and the keyboard
-    (or the input request) of the step being returned to are resent.
+    -> choosing_date -> choosing_service. The master selection step of
+    task #57 rolls back to the services list as well: the master is tied
+    to the service, so re-picking the service re-opens the master choice.
+    The prompt text and the keyboard (or the input request) of the step
+    being returned to are resent.
     """
     current = await state.get_state()
 
@@ -635,7 +721,12 @@ async def cmd_back(
         return
 
     data = await state.get_data()
-    if current == BookingStates.choosing_date:
+    if current == BookingStates.choosing_master:
+        # task #57: the master step rolls back to the services list
+        await _rollback_data(state, BookingStates.choosing_service)
+        await state.set_state(BookingStates.choosing_service)
+        text, keyboard = _services_step(repo)
+    elif current == BookingStates.choosing_date:
         await _rollback_data(state, BookingStates.choosing_service)
         await state.set_state(BookingStates.choosing_service)
         text, keyboard = _services_step(repo)
@@ -770,15 +861,31 @@ async def on_edit_field(
 async def on_service_chosen_edit(
     callback: CallbackQuery, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """New service chosen while editing: save it and re-show the card."""
+    """New service chosen while editing: re-pick a master for it (task #57).
+
+    A booking master must provide its service, so the previously picked
+    master is dropped and the master selection of the new service opens.
+    Once a master is picked there, :func:`on_booking_master_chosen` notices
+    that every other field is already collected and returns the dialog to
+    the confirmation card (task #42: nothing is lost on the way back).
+    """
     service_id = callback.data.split(":", 1)[1]
     service = repo.get_service(service_id)
     if service is None:
         await callback.answer("Такой услуги нет", show_alert=True)
         return
-    await state.update_data(service_id=service.id)
-    await _redisplay_confirmation(callback.message, state, repo)
-    await callback.answer("Услуга обновлена")
+    if not repo.get_masters_by_service(service.id):
+        await callback.answer(
+            "Для этой услуги пока нет мастеров", show_alert=True
+        )
+        return
+    await state.update_data(service_id=service.id, master_id=None)
+    await state.set_state(BookingStates.choosing_master)
+    await callback.message.edit_text(
+        f"Услуга: {_service_line(service)}\nВыберите мастера:",
+        reply_markup=build_service_masters_keyboard(repo, service.id),
+    )
+    await callback.answer("Услуга обновлена, выберите мастера")
 
 
 @router.callback_query(

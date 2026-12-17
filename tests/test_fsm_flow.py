@@ -9,6 +9,7 @@ from bot.handlers import (
     on_back_from_edit_menu,
     on_back_to_dates,
     on_back_to_services,
+    on_booking_master_chosen,
     on_confirm_chosen,
     on_date_chosen,
     on_date_chosen_edit,
@@ -53,6 +54,14 @@ class FullBookingCycle:
         # 3. choose a service
         await on_service_chosen(
             callback=make_callback("service:beard", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_master
+
+        # 3b. task #57: pick one of the service masters (Иван shaves beards)
+        await on_booking_master_chosen(
+            callback=make_callback("master:ivan", bot, make_message("(kb)", bot)),
             state=state,
             repo=repo,
         )
@@ -123,6 +132,8 @@ async def test_full_cycle(bot, state, repo):
     assert booking.name == "Иван"
     assert booking.phone == "+79991234567"
     assert booking.status == "confirmed"
+    # task #57: the booking carries the master picked on the new step
+    assert booking.master_id == "ivan"
 
 
 async def test_full_cycle_messages(bot, state, repo, monkeypatch):
@@ -176,6 +187,12 @@ async def test_second_booking_after_completion(bot, state, repo):
         state=state,
         repo=repo,
     )
+    # task #57: Семён is the only master providing the coloring service
+    await on_booking_master_chosen(
+        callback=make_callback("master:semen", bot, make_message("(kb)", bot)),
+        state=state,
+        repo=repo,
+    )
     await on_date_chosen(
         callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
         state=state,
@@ -202,6 +219,7 @@ async def test_second_booking_after_completion(bot, state, repo):
     assert bookings[0] == first
     assert bookings[1].service_id == "coloring"
     assert bookings[1].phone == "+79991234567"
+    assert bookings[1].master_id == "semen"
 
 
 # -- task #38: integration scenarios with rollback to previous steps ----------
@@ -212,6 +230,12 @@ async def _to_confirming(bot, state, repo):
     await cmd_book(message=make_message("/book", bot), state=state, repo=repo)
     await on_service_chosen(
         callback=make_callback("service:haircut", bot, make_message("(kb)", bot)),
+        state=state,
+        repo=repo,
+    )
+    # task #57: pick the master of the service on the way
+    await on_booking_master_chosen(
+        callback=make_callback("master:ivan", bot, make_message("(kb)", bot)),
         state=state,
         repo=repo,
     )
@@ -246,7 +270,7 @@ class TestBackButtonFlow:
             state=state,
             repo=repo,
         )
-        assert await current_state(state) == BookingStates.choosing_date
+        assert await current_state(state) == BookingStates.choosing_master
 
         # "Назад" on dates rolls back to the services list
         await on_back_to_services(
@@ -263,6 +287,13 @@ class TestBackButtonFlow:
             state=state,
             repo=repo,
         )
+        # task #57: the masters of the new service are offered; only Семён
+        # provides the coloring one
+        await on_booking_master_chosen(
+            callback=make_callback("master:semen", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
         await on_date_chosen(
             callback=make_callback("date:2026-01-10", bot, make_message("(kb)", bot)),
             state=state,
@@ -271,13 +302,17 @@ class TestBackButtonFlow:
         assert await current_state(state) == BookingStates.choosing_time
 
         # "Назад" on time rolls back to dates, keeping the chosen service
+        # and master (task #57)
         await on_back_to_dates(
             callback=make_callback(BACK_TO_DATES, bot, make_message("(kb)", bot)),
             state=state,
             repo=repo,
         )
         assert await current_state(state) == BookingStates.choosing_date
-        assert await state.get_data() == {"service_id": "coloring"}
+        assert await state.get_data() == {
+            "service_id": "coloring",
+            "master_id": "semen",
+        }
 
         # finish the flow with the rolled-back data
         await on_date_chosen(
@@ -305,6 +340,7 @@ class TestBackButtonFlow:
         assert bookings[0].service_id == "coloring"
         assert bookings[0].date == "2026-01-11"
         assert bookings[0].time == "15:00"
+        assert bookings[0].master_id == "semen"
 
     async def test_repeated_backs_keep_the_flow_usable(self, bot, state, repo):
         """Hammering "Назад" between services and dates stays consistent."""
@@ -317,7 +353,8 @@ class TestBackButtonFlow:
                 state=state,
                 repo=repo,
             )
-            assert await current_state(state) == BookingStates.choosing_date
+            # task #57: the service choice lands on the master selection
+            assert await current_state(state) == BookingStates.choosing_master
             await on_back_to_services(
                 callback=make_callback(
                     BACK_TO_SERVICES, bot, make_message("(kb)", bot)
@@ -330,6 +367,11 @@ class TestBackButtonFlow:
         # the dialog still completes normally afterwards
         await on_service_chosen(
             callback=make_callback("service:beard", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_booking_master_chosen(
+            callback=make_callback("master:ivan", bot, make_message("(kb)", bot)),
             state=state,
             repo=repo,
         )
@@ -354,6 +396,7 @@ class TestBackButtonFlow:
         )
         assert len(repo.get_bookings()) == 1
         assert repo.get_bookings()[0].service_id == "beard"
+        assert repo.get_bookings()[0].master_id == "ivan"
 
 
 # -- task #48: field editing via the "Изменить" menu --------------------------
@@ -419,6 +462,7 @@ class TestEditMenuFlow:
         assert bookings[0].date == "2026-01-11"
         assert bookings[0].time == "10:00"
         assert bookings[0].name == "Иван"
+        assert bookings[0].master_id == "ivan"  # task #57: the master survives the edit
 
     async def test_back_from_menu_keeps_the_card_usable(self, bot, state, repo):
         await _to_confirming(bot, state, repo)

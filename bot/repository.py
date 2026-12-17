@@ -45,7 +45,12 @@ class Booking:
     booking is saved (``save_booking``, task #45); it is excluded from
     equality so booking records keep comparing by their content.
     ``master_id`` (task #56) names the master the booking is made with;
-    it is ``None`` for bookings not tied to a master.
+    it is ``None`` for bookings not tied to a master. Since task #57 the
+    booking flow always collects the master (filtered by the chosen
+    service) and ``save_booking`` stores it with the record, so confirmed
+    bookings carry ``master_id`` and the name can be resolved back through
+    :meth:`BookingRepository.get_master_name` for the confirmation card
+    and the personal bookings list.
     """
 
     service_id: str
@@ -110,6 +115,19 @@ class BookingRepository:
     def get_master(self, master_id: str) -> Optional[Master]:
         """The master with the given id, or ``None`` when unknown."""
         return self._masters.get(master_id)
+
+    def get_master_name(self, master_id: Optional[str]) -> Optional[str]:
+        """Name of the master with the given id, or ``None`` (task #57).
+
+        Convenience reader used to render the master of a booking on the
+        confirmation card and in the personal bookings list: ``None`` is
+        returned for a missing id (booking not tied to a master) as well
+        as for an unknown one.
+        """
+        if master_id is None:
+            return None
+        master = self._masters.get(master_id)
+        return master.name if master is not None else None
 
     def get_masters_by_service(self, service_id: str) -> List[Master]:
         """Masters that provide the given service (task #56).
@@ -216,7 +234,10 @@ class BookingRepository:
 
         The stored record is a copy of ``booking`` carrying the assigned
         ``booking_id``; the id is what the cancel buttons (task #45) and
-        :meth:`cancel_booking` use to address the record.
+        :meth:`cancel_booking` use to address the record. The ``master_id``
+        collected on the master selection step (task #57) is part of the
+        record and is preserved as-is, so reading the booking back yields
+        the master it was made with.
         """
         booking_id = self._next_booking_id
         self._next_booking_id += 1
