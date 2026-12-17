@@ -14,6 +14,11 @@ class BookingStates(StatesGroup):
     field via the ``editing_*`` substates and return to ``confirming``
     with the updated data. The previously collected booking fields are
     kept in the FSM context during the edit (no rollback).
+
+    Task #48: the ``editing_*`` substates are no longer reachable straight
+    from the confirmation card. Pressing "Изменить" first moves the dialog
+    to ``choosing_edit_field`` (the field selection menu), and only the
+    field pressed there opens the matching ``editing_*`` substate.
     """
 
     choosing_service = State()
@@ -22,6 +27,9 @@ class BookingStates(StatesGroup):
     entering_name = State()
     entering_phone = State()
     confirming = State()
+
+    # -- Field selection menu of the confirmation card (task #48) -----------
+    choosing_edit_field = State()
 
     # -- Field editing from the confirmation card (task #42) ----------------
     editing_service = State()

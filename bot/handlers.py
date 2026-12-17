@@ -11,11 +11,13 @@ from aiogram.methods import SendMessage
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bot.keyboards import (
+    BACK_TO_CONFIRM,
     BACK_TO_DATES,
     BACK_TO_SERVICES,
     CANCEL_BOOKING_PREFIX,
     CANCEL_INPUT,
     EDIT_FIELD_PREFIX,
+    EDIT_MENU,
     REPLY_BOOKINGS_TEXT,
     REPLY_BOOK_TEXT,
     REPLY_HELP_TEXT,
@@ -26,6 +28,7 @@ from bot.keyboards import (
     cancel_bookings_keyboard,
     cancel_keyboard,
     confirm_keyboard,
+    edit_field_keyboard,
     main_menu_reply_keyboard,
     slots_keyboard,
 )
@@ -567,6 +570,10 @@ async def cmd_back(
         await _rollback_data(state, BookingStates.entering_name)
         await state.set_state(BookingStates.entering_name)
         text, keyboard = "Укажите ваше имя:", cancel_keyboard()
+    elif current == BookingStates.choosing_edit_field:
+        # task #48: the field menu closes and the card is shown again
+        await _redisplay_confirmation(message, state, repo)
+        return
     else:  # BookingStates.confirming
         await _rollback_data(state, BookingStates.entering_phone)
         await state.set_state(BookingStates.entering_phone)
@@ -594,20 +601,59 @@ _EDIT_TARGET_STATES = {
 }
 
 
+@router.callback_query(BookingStates.confirming, F.data == EDIT_MENU)
+async def on_open_edit_menu(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Изменить" button on the confirmation card: open the field menu (task #48).
+
+    The per-field edit buttons are hidden until this press: the dialog
+    moves to the ``choosing_edit_field`` state and the field selection
+    keyboard (one button per editable parameter plus "Назад") is shown.
+    No booking data is touched.
+    """
+    await state.set_state(BookingStates.choosing_edit_field)
+    await callback.message.edit_text(
+        "Какое поле изменить?", reply_markup=edit_field_keyboard()
+    )
+    await callback.answer("Выберите поле")
+
+
 @router.callback_query(
-    BookingStates.confirming, F.data.startswith(EDIT_FIELD_PREFIX)
+    BookingStates.choosing_edit_field, F.data == BACK_TO_CONFIRM
+)
+async def on_back_from_edit_menu(
+    callback: CallbackQuery, state: FSMContext, repo: BookingRepository
+) -> None:
+    """"Назад" on the field selection menu: back to the card (task #48).
+
+    The menu is closed without editing anything: the FSM returns to
+    ``confirming`` and the card with all its data is re-shown.
+    """
+    await _redisplay_confirmation(callback.message, state, repo)
+    await callback.answer("Возврат к подтверждению")
+
+
+@router.callback_query(
+    BookingStates.choosing_edit_field, F.data.startswith(EDIT_FIELD_PREFIX)
 )
 async def on_edit_field(
     callback: CallbackQuery, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """"Изменить" button on the confirmation card: re-open a field (task #42).
+    """Field pressed on the selection menu: re-open that field (task #42, #48).
 
-    The dialog rolls back to the input step of the chosen parameter only:
-    all previously collected booking data stays in the FSM context (there
-    is no data rollback here, unlike the "Назад" navigation of task #38),
-    so returning to the confirmation card loses nothing.
+    Reachable only from the ``choosing_edit_field`` state, i.e. only after
+    the "Изменить" press (task #48). The dialog rolls back to the input
+    step of the chosen parameter only: all previously collected booking
+    data stays in the FSM context (there is no data rollback here, unlike
+    the "Назад" navigation of task #38), so returning to the confirmation
+    card loses nothing.
     """
     field = callback.data.split(":", 1)[1]
+    if field == "menu":
+        # a stale "Изменить" press inside the menu itself: stay on the menu
+        await callback.answer()
+        return
     target = _EDIT_TARGET_STATES.get(field)
     if target is None:
         await callback.answer("Неизвестное поле", show_alert=True)

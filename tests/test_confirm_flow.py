@@ -11,6 +11,7 @@ from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from bot.handlers import (
     on_start_book,
     on_back_from_edit,
+    on_back_from_edit_menu,
     on_cancel_chosen,
     on_confirm_chosen,
     on_date_chosen,
@@ -18,6 +19,7 @@ from bot.handlers import (
     on_edit_field,
     on_name_edited,
     on_name_entered,
+    on_open_edit_menu,
     on_phone_edited,
     on_phone_entered,
     on_service_chosen,
@@ -26,12 +28,11 @@ from bot.handlers import (
     on_time_chosen_edit,
 )
 from bot.keyboards import (
+    BACK_TO_CONFIRM,
     BACK_TO_DATES,
+    EDITABLE_FIELDS,
     EDIT_DATE,
-    EDIT_NAME,
-    EDIT_PHONE,
-    EDIT_SERVICE,
-    EDIT_TIME,
+    EDIT_MENU,
     START_BOOK,
     confirm_keyboard,
 )
@@ -78,6 +79,21 @@ class TestConfirmKeyboard:
         assert "confirm:yes" in callbacks
         assert "confirm:cancel" in callbacks
 
+    def test_change_button_is_present(self):
+        # task #48: a single "Изменить" button replaces the edit buttons
+        kb = confirm_keyboard()
+        texts = [btn.text for row in kb.inline_keyboard for btn in row]
+        callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
+        assert any("Изменить" in t for t in texts)
+        assert EDIT_MENU in callbacks
+
+    def test_field_edit_options_are_hidden(self):
+        # task #48: no per-field edit buttons on the card anymore
+        kb = confirm_keyboard()
+        callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
+        for edit_callback in EDITABLE_FIELDS:
+            assert edit_callback not in callbacks
+
 
 class TestConfirmationCard:
     async def test_card_shown_after_valid_phone(self, bot, state, repo):
@@ -94,16 +110,9 @@ class TestConfirmationCard:
             for row in card.reply_markup.inline_keyboard
             for btn in row
         ]
-        # task #42: confirm/cancel plus one edit button per booking field
-        assert callbacks == [
-            "confirm:yes",
-            "confirm:cancel",
-            EDIT_SERVICE,
-            EDIT_DATE,
-            EDIT_TIME,
-            EDIT_NAME,
-            EDIT_PHONE,
-        ]
+        # task #48: confirm/cancel plus a single "Изменить" button;
+        # the per-field edit options are hidden until it is pressed
+        assert callbacks == ["confirm:yes", "confirm:cancel", EDIT_MENU]
 
 
 class TestConfirmChosen:
@@ -254,17 +263,99 @@ def _callbacks(keyboard) -> list:
     return [btn.callback_data for row in keyboard.inline_keyboard for btn in row]
 
 
+class TestEditFieldMenu:
+    """Task #48: the "Изменить" button opens the field selection menu."""
+
+    async def _press_change(self, bot, state, repo):
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+    async def test_change_opens_the_field_selection_menu(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        before = await state.get_data()
+
+        await self._press_change(bot, state, repo)
+
+        assert await current_state(state) == BookingStates.choosing_edit_field
+        edited = bot.edited_messages()[-1]
+        assert "изменить" in edited.text.lower()
+        assert _callbacks(edited.reply_markup) == [
+            *EDITABLE_FIELDS,
+            BACK_TO_CONFIRM,
+        ]
+        assert await state.get_data() == before  # nothing is lost
+
+    async def test_menu_is_not_shown_before_the_change_press(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+
+        # the card only offers confirm/cancel/change; no field is editable
+        # until "Изменить" is pressed
+        card = bot.sent_messages()[-1]
+        callbacks = _callbacks(card.reply_markup)
+        assert callbacks == ["confirm:yes", "confirm:cancel", EDIT_MENU]
+        assert await current_state(state) == BookingStates.confirming
+
+    async def test_back_from_menu_returns_to_the_card(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        before = await state.get_data()
+        await self._press_change(bot, state, repo)
+
+        await on_back_from_edit_menu(
+            callback=make_callback(
+                BACK_TO_CONFIRM, bot, make_message("(menu)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        assert await state.get_data() == before
+        card = bot.sent_messages()[-1]
+        assert "Проверьте данные записи" in card.text
+        assert _callbacks(card.reply_markup) == [
+            "confirm:yes",
+            "confirm:cancel",
+            EDIT_MENU,
+        ]
+
+    async def test_field_is_edited_only_via_the_menu(self, bot, state, repo):
+        """The full chain: card -> "Изменить" -> field -> card (task #48)."""
+        await _to_confirming(bot, state, repo)
+        await self._press_change(bot, state, repo)
+
+        await on_edit_field(
+            callback=make_callback(
+                EDIT_DATE, bot, make_message("(menu)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.editing_date
+        assert "Выберите дату" in bot.edited_messages()[-1].text
+
+
 class TestEditFieldFlow:
     """Task #42: changing booking fields before the final confirmation.
 
     Integration tests: from the confirmation card the client rolls back to
     a single field, re-enters it and lands back on the updated card without
-    losing the previously filled data.
+    losing the previously filled data. Task #48: the field is always
+    reached through the "Изменить" menu first.
     """
 
     async def _press_edit(self, bot, state, repo, field: str):
+        # task #48: the edit options open only via the "Изменить" button
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
         await on_edit_field(
-            callback=make_callback(f"edit:{field}", bot, make_message("(card)", bot)),
+            callback=make_callback(f"edit:{field}", bot, make_message("(menu)", bot)),
             state=state,
             repo=repo,
         )
@@ -437,16 +528,40 @@ class TestEditFieldFlow:
 
     async def test_unknown_edit_field_is_rejected(self, bot, state, repo):
         await _to_confirming(bot, state, repo)
-
-        await on_edit_field(
-            callback=make_callback("edit:unknown", bot, make_message("(card)", bot)),
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
             state=state,
             repo=repo,
         )
 
-        assert await current_state(state) == BookingStates.confirming
+        await on_edit_field(
+            callback=make_callback("edit:unknown", bot, make_message("(menu)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_edit_field
         answers = [m for m in bot.sent if isinstance(m, AnswerCallbackQuery)]
         assert answers[-1].show_alert is True
+
+    async def test_stale_change_press_in_menu_is_ignored(self, bot, state, repo):
+        # task #48: a repeated "edit:menu" inside the menu changes nothing
+        await _to_confirming(bot, state, repo)
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+        before = await state.get_data()
+
+        await on_edit_field(
+            callback=make_callback(EDIT_MENU, bot, make_message("(menu)", bot)),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.choosing_edit_field
+        assert await state.get_data() == before
 
     async def test_confirmed_booking_uses_updated_fields(self, bot, state, repo):
         await _to_confirming(bot, state, repo)
