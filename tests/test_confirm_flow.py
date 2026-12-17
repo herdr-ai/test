@@ -128,6 +128,7 @@ class TestConfirmChosen:
             time="10:00",
             name="Иван",
             phone="+79991234567",
+            user_id=42,
             status="confirmed",
         )
         assert saved.status == "confirmed"

@@ -19,6 +19,8 @@ class Booking:
 
     ``status`` is ``"pending"`` while the booking is being composed and
     ``"confirmed"`` once the client has confirmed it (task #36).
+    ``user_id`` identifies the client the booking belongs to so the
+    personal bookings list (``get_user_bookings``, task #44) can be built.
     """
 
     service_id: str
@@ -28,6 +30,7 @@ class Booking:
     time: str
     name: str
     phone: str
+    user_id: Optional[int] = None
     status: str = "pending"
 
 
@@ -69,6 +72,20 @@ class BookingRepository:
 
     def get_bookings(self) -> List[Booking]:
         return list(self._bookings)
+
+    # -- user bookings (task #44) ------------------------------------------------
+    def get_user_bookings(self, user_id: int) -> List[Booking]:
+        """Active bookings of the given user, oldest first.
+
+        A booking counts as active while its status is ``"confirmed"``;
+        bookings of other users and non-active records are excluded.
+        Returns an empty list when the user has no bookings.
+        """
+        return [
+            booking
+            for booking in self._bookings
+            if booking.user_id == user_id and booking.status == "confirmed"
+        ]
 
 
 def build_default_repository() -> BookingRepository:

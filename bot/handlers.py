@@ -112,7 +112,7 @@ HELP_TEXT = (
     "Я бот записи в барбершоп. Доступные команды:\n"
     "/start — главное меню\n"
     "/book — записаться\n"
-    "/mybookings — мои записи\n"
+    "/my_bookings — мои записи\n"
     "/back — шаг назад\n"
     "/help — эта справка"
 )
@@ -135,6 +135,33 @@ async def cmd_book(message: Message, state: FSMContext, repo: BookingRepository)
     await message.answer(
         "Выберите услугу:", reply_markup=build_services_keyboard(repo)
     )
+
+
+@router.message(Command("my_bookings", "mybookings"))
+async def cmd_my_bookings(message: Message, repo: BookingRepository) -> None:
+    """/my_bookings: list the active bookings of the user (task #44).
+
+    Works from any state of the dialog (including none) and does not touch
+    the FSM context, so an unfinished booking is not lost. The old
+    ``/mybookings`` spelling is kept as an alias. When the user has no
+    active bookings, a notification is sent instead of the list.
+    """
+    user_id = message.from_user.id if message.from_user else None
+    bookings = repo.get_user_bookings(user_id) if user_id is not None else []
+
+    if not bookings:
+        await message.answer(
+            "У вас пока нет активных записей. "
+            "Начать запись можно командой /book."
+        )
+        return
+
+    lines = [
+        f"{index}. {booking.service_title} — {booking.price} ₽\n"
+        f"   {booking.date} в {booking.time}"
+        for index, booking in enumerate(bookings, start=1)
+    ]
+    await message.answer("Ваши активные записи:\n" + "\n".join(lines))
 
 
 @router.callback_query(
@@ -256,6 +283,7 @@ async def on_confirm_chosen(
         time=data["time"],
         name=data["name"],
         phone=data["phone"],
+        user_id=callback.from_user.id if callback.from_user else None,
         status="confirmed",
     )
     repo.save_booking(booking)
