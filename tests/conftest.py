@@ -9,7 +9,7 @@ from aiogram.fsm.state import State
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import EditMessageText, SendMessage
-from aiogram.types import CallbackQuery, Chat, Message, User
+from aiogram.types import CallbackQuery, Chat, Contact, Message, User
 
 from bot.repository import build_default_repository
 
@@ -51,6 +51,28 @@ def make_message(
         chat=Chat(id=chat_id, type="private"),
         from_user=make_user(user_id),
         text=text,
+    )
+    return message.as_(bot)
+
+
+def make_contact_message(
+    phone_number: str,
+    bot: FakeBot,
+    chat_id: int = 100,
+    user_id: int = 42,
+    first_name: str = "Tester",
+) -> Message:
+    """A Message carrying a shared contact (task #55), bound to the FakeBot.
+
+    Stands in for a message produced by the "Поделиться контактом" button:
+    ``message.contact`` is set and ``message.text`` stays None.
+    """
+    message = Message(
+        message_id=len(bot.sent) + 1,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=chat_id, type="private"),
+        from_user=make_user(user_id),
+        contact=Contact(phone_number=phone_number, first_name=first_name),
     )
     return message.as_(bot)
 

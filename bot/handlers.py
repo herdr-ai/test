@@ -8,7 +8,12 @@ from aiogram.filters.state import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State
 from aiogram.methods import SendMessage
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardRemove,
+)
 
 from bot.keyboards import (
     BACK_TO_CONFIRM,
@@ -30,6 +35,7 @@ from bot.keyboards import (
     confirm_keyboard,
     edit_field_keyboard,
     main_menu_reply_keyboard,
+    share_contact_reply_keyboard,
     slots_keyboard,
 )
 from bot.repository import Booking, BookingRepository
@@ -326,17 +332,71 @@ async def on_name_entered(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(name=name)
     await state.set_state(BookingStates.entering_phone)
+    await _ask_phone_with_keyboard(message)
+
+
+#: Prompt shown on the phone input step (task #55).
+PHONE_STEP_TEXT = "Укажите ваш телефон в формате +79991234567:"
+
+
+async def _ask_phone_with_keyboard(message: Message) -> None:
+    """Render the phone input step (task #55).
+
+    Two messages are sent: the prompt with the inline "Отмена" button of
+    task #40, then the "Поделиться контактом" Reply keyboard so the client
+    can share their Telegram contact instead of typing the number. Manual
+    text input keeps working alongside the button.
+    """
+    await message.answer(PHONE_STEP_TEXT, reply_markup=cancel_keyboard())
     await message.answer(
-        "Укажите ваш телефон в формате +79991234567:",
-        reply_markup=cancel_keyboard(),
+        "Или нажмите «Поделиться контактом» — телефон подставится автоматически:",
+        reply_markup=share_contact_reply_keyboard(),
     )
+
+
+@router.message(BookingStates.entering_phone, F.contact)
+async def on_phone_contact_shared(
+    message: Message, state: FSMContext, repo: BookingRepository
+) -> None:
+    """Phone received via the "Поделиться контактом" button (task #55).
+
+    The ``phone_number`` is extracted from the shared contact, normalized
+    and validated through ``bot.validation.validate_phone`` (the same rule
+    as for manually typed numbers), then the confirmation card is shown.
+    The reply keyboard is removed with ``ReplyKeyboardRemove`` so the
+    button does not linger in the chat. Manual text input is preserved:
+    :func:`on_phone_entered` still handles typed numbers.
+    """
+    phone = validate_phone(message.contact.phone_number)
+    if phone is None:
+        # an unusable contact (e.g. no phone in it): re-ask, the keyboard
+        # stays because we are still on the phone step
+        await message.answer(
+            "Не удалось определить телефон из контакта. "
+            "Введите номер в формате +79991234567 текстом или поделитесь "
+            "контактом ещё раз:",
+            reply_markup=share_contact_reply_keyboard(),
+        )
+        return
+
+    await state.update_data(phone=phone)
+    await message.answer(
+        "✅ Контакт получен, телефон сохранён.",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    await _redisplay_confirmation(message, state, repo)
 
 
 @router.message(BookingStates.entering_phone)
 async def on_phone_entered(
     message: Message, state: FSMContext, repo: BookingRepository
 ) -> None:
-    """Validate the phone and show the confirmation card (task #36)."""
+    """Validate the typed phone and show the confirmation card (task #36).
+
+    Manual text input is kept as an alternative to the "Поделиться
+    контактом" button (task #55): the number goes through the same
+    ``validate_phone`` normalization.
+    """
     phone = validate_phone(message.text or "")
     if phone is None:
         await message.answer(
@@ -577,10 +637,10 @@ async def cmd_back(
     else:  # BookingStates.confirming
         await _rollback_data(state, BookingStates.entering_phone)
         await state.set_state(BookingStates.entering_phone)
-        text, keyboard = (
-            "Укажите ваш телефон в формате +79991234567:",
-            cancel_keyboard(),
-        )
+        # task #55: the phone step is re-rendered with the
+        # "Поделиться контактом" reply keyboard as well
+        await _ask_phone_with_keyboard(message)
+        return
 
     if keyboard is None:
         await message.answer(text)

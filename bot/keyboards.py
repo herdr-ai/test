@@ -45,6 +45,11 @@ REPLY_BOOK_TEXT = "📅 Записаться"
 REPLY_BOOKINGS_TEXT = "📋 Мои записи"
 REPLY_HELP_TEXT = "ℹ️ Помощь"
 
+#: Text of the "Поделиться контактом" button on the phone input step
+#: (task #55). The button shares the user's Telegram contact, so the bot
+#: receives the phone number without any manual typing.
+REPLY_SHARE_CONTACT_TEXT = "📱 Поделиться контактом"
+
 #: Callback data prefix of the field edit buttons on the confirmation card
 #: (task #42).
 EDIT_FIELD_PREFIX = "edit:"
@@ -146,6 +151,29 @@ def main_menu_reply_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=REPLY_HELP_TEXT)],
         ],
         resize_keyboard=True,
+    )
+
+
+def share_contact_reply_keyboard() -> ReplyKeyboardMarkup:
+    """Reply keyboard with the "Поделиться контактом" button (task #55).
+
+    Shown on the phone input step so the client can send their phone as a
+    Telegram contact instead of typing it: the single
+    ``KeyboardButton(request_contact=True)`` makes Telegram attach the
+    user's contact (carrying ``phone_number``) to the message. Manual text
+    input keeps working next to the button; the keyboard is one-time and
+    is removed explicitly once the phone is collected.
+    """
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text=REPLY_SHARE_CONTACT_TEXT, request_contact=True
+                )
+            ]
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=True,
     )
 
 
