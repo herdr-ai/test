@@ -6,18 +6,28 @@ from bot.handlers import (
     cmd_back,
     cmd_book,
     cmd_start,
+    on_back_from_edit_menu,
     on_back_to_dates,
     on_back_to_services,
     on_confirm_chosen,
     on_date_chosen,
+    on_date_chosen_edit,
     on_dates_page,
+    on_edit_field,
     on_name_entered,
     on_phone_entered,
+    on_open_edit_menu,
     on_service_chosen,
     on_start_book,
     on_time_chosen,
 )
-from bot.keyboards import BACK_TO_DATES, BACK_TO_SERVICES, START_BOOK
+from bot.keyboards import (
+    BACK_TO_CONFIRM,
+    BACK_TO_DATES,
+    BACK_TO_SERVICES,
+    EDIT_MENU,
+    START_BOOK,
+)
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
 
@@ -344,6 +354,116 @@ class TestBackButtonFlow:
         )
         assert len(repo.get_bookings()) == 1
         assert repo.get_bookings()[0].service_id == "beard"
+
+
+# -- task #48: field editing via the "Изменить" menu --------------------------
+
+
+class TestEditMenuFlow:
+    """Task #48: "Изменить" opens the field menu; the edit lands back on
+    the confirmation card with the updated data."""
+
+    async def test_change_then_edit_date_then_confirm(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+
+        # 1. the card hides the edit options until "Изменить" is pressed
+        card = bot.sent_messages()[-1]
+        card_callbacks = _callbacks(card.reply_markup)
+        assert card_callbacks == ["confirm:yes", "confirm:cancel", EDIT_MENU]
+
+        # 2. press "Изменить" -> the field selection menu
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_edit_field
+        menu = bot.edited_messages()[-1]
+        assert "изменить" in menu.text.lower()
+        assert BACK_TO_CONFIRM in _callbacks(menu.reply_markup)
+        assert any(c.startswith("edit:") for c in _callbacks(menu.reply_markup))
+
+        # 3. pick a field on the menu -> its input step opens
+        await on_edit_field(
+            callback=make_callback("edit:date", bot, make_message("(menu)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.editing_date
+        assert "Выберите дату" in bot.edited_messages()[-1].text
+
+        # 4. choose the new date -> back to the card with updated data
+        await on_date_chosen_edit(
+            callback=make_callback("date:2026-01-11", bot, make_message("(kb)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.confirming
+        updated_card = bot.sent_messages()[-1]
+        assert "2026-01-11" in updated_card.text
+        assert _callbacks(updated_card.reply_markup) == [
+            "confirm:yes",
+            "confirm:cancel",
+            EDIT_MENU,
+        ]
+
+        # 5. confirm: the booking is saved with the edited date
+        await on_confirm_chosen(
+            callback=make_callback("confirm:yes", bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+            bot=bot,
+        )
+        bookings = repo.get_bookings()
+        assert len(bookings) == 1
+        assert bookings[0].date == "2026-01-11"
+        assert bookings[0].time == "10:00"
+        assert bookings[0].name == "Иван"
+
+    async def test_back_from_menu_keeps_the_card_usable(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        before = await state.get_data()
+
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+        await on_back_from_edit_menu(
+            callback=make_callback(
+                BACK_TO_CONFIRM, bot, make_message("(menu)", bot)
+            ),
+            state=state,
+            repo=repo,
+        )
+
+        assert await current_state(state) == BookingStates.confirming
+        assert await state.get_data() == before
+        assert "Проверьте данные записи" in bot.sent_messages()[-1].text
+
+        # the dialog still finalizes normally afterwards
+        await on_confirm_chosen(
+            callback=make_callback("confirm:yes", bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+            bot=bot,
+        )
+        assert len(repo.get_bookings()) == 1
+
+    async def test_back_command_closes_the_edit_menu(self, bot, state, repo):
+        await _to_confirming(bot, state, repo)
+        await on_open_edit_menu(
+            callback=make_callback(EDIT_MENU, bot, make_message("(card)", bot)),
+            state=state,
+            repo=repo,
+        )
+        assert await current_state(state) == BookingStates.choosing_edit_field
+
+        await cmd_back(message=make_message("/back", bot), state=state, repo=repo)
+
+        assert await current_state(state) == BookingStates.confirming
+        # /back answers with a fresh message, not an edit
+        assert "Проверьте данные записи" in bot.sent_messages()[-1].text
 
 
 class TestBackCommandFlow:

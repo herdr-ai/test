@@ -49,6 +49,15 @@ REPLY_HELP_TEXT = "ℹ️ Помощь"
 #: (task #42).
 EDIT_FIELD_PREFIX = "edit:"
 
+#: Callback data of the "Изменить" button on the confirmation card
+#: (task #48): it opens the field selection keyboard instead of showing
+#: every edit button on the card itself.
+EDIT_MENU = "edit:menu"
+
+#: Callback data of the "Назад" button on the field selection keyboard
+#: (task #48): returns to the confirmation card without editing anything.
+BACK_TO_CONFIRM = "back:confirm"
+
 #: Callback data of the "edit field" buttons on the confirmation card
 #: (task #42): one per bookable parameter.
 EDIT_SERVICE = "edit:service"
@@ -59,6 +68,15 @@ EDIT_PHONE = "edit:phone"
 
 #: All field edit buttons of the confirmation card (task #42).
 EDITABLE_FIELDS = (EDIT_SERVICE, EDIT_DATE, EDIT_TIME, EDIT_NAME, EDIT_PHONE)
+
+#: Human-readable labels of the field selection keyboard (task #48).
+EDIT_FIELD_LABELS = {
+    EDIT_SERVICE: "✏️ Услуга",
+    EDIT_DATE: "📅 Дата",
+    EDIT_TIME: "🕒 Время",
+    EDIT_NAME: "✏️ Имя",
+    EDIT_PHONE: "📞 Телефон",
+}
 
 
 def _back_button(callback_data: str) -> InlineKeyboardButton:
@@ -132,30 +150,44 @@ def main_menu_reply_keyboard() -> ReplyKeyboardMarkup:
 
 
 def confirm_keyboard() -> InlineKeyboardMarkup:
-    """Buttons of the booking confirmation card (task #36 + task #42).
+    """Buttons of the booking confirmation card (task #36 + #42 + #48).
 
-    The first row keeps the "Подтвердить"/"Отменить" buttons; the rows
-    below add an inline button per editable booking parameter (service,
-    date, time, name, phone) so the client can go back to the corresponding
-    input step before the final confirmation (task #42).
+    Task #48: the per-field edit buttons of task #42 are no longer shown
+    on the card itself. A single "Изменить" button (``EDIT_MENU``) is
+    added next to "Подтвердить"/"Отменить"; pressing it opens the field
+    selection keyboard of :func:`edit_field_keyboard`, so the editing
+    options stay hidden until the client asks for them.
     """
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="Подтвердить", callback_data="confirm:yes"),
                 InlineKeyboardButton(text="Отменить", callback_data="confirm:cancel"),
-            ],
-            [
-                InlineKeyboardButton(text="✏️ Услуга", callback_data=EDIT_SERVICE),
-                InlineKeyboardButton(text="📅 Дата", callback_data=EDIT_DATE),
-                InlineKeyboardButton(text="🕒 Время", callback_data=EDIT_TIME),
-            ],
-            [
-                InlineKeyboardButton(text="✏️ Имя", callback_data=EDIT_NAME),
-                InlineKeyboardButton(text="📞 Телефон", callback_data=EDIT_PHONE),
-            ],
+                InlineKeyboardButton(text="✏️ Изменить", callback_data=EDIT_MENU),
+            ]
         ]
     )
+
+
+def edit_field_keyboard() -> InlineKeyboardMarkup:
+    """Field selection keyboard of the confirmation card (task #48).
+
+    Shown after the client presses "Изменить": one button per editable
+    booking parameter (service, date, time, name, phone) laid out in rows
+    of two, plus a "Назад" button (``BACK_TO_CONFIRM``) that returns to
+    the confirmation card without touching any field.
+    """
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=EDIT_FIELD_LABELS[field], callback_data=field
+            )
+            for field in EDITABLE_FIELDS[i : i + 2]
+        ]
+        for i in range(0, len(EDITABLE_FIELDS), 2)
+    ]
+    rows.append([_back_button(BACK_TO_CONFIRM)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def cancel_keyboard() -> InlineKeyboardMarkup:

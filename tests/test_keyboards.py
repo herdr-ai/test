@@ -8,11 +8,13 @@ from aiogram.types import (
 )
 
 from bot.keyboards import (
+    BACK_TO_CONFIRM,
     CANCEL_INPUT,
     DATES_PER_PAGE,
     EDITABLE_FIELDS,
     EDIT_DATE,
     EDIT_FIELD_PREFIX,
+    EDIT_MENU,
     EDIT_NAME,
     EDIT_PHONE,
     EDIT_SERVICE,
@@ -27,6 +29,7 @@ from bot.keyboards import (
     cancel_keyboard,
     confirm_keyboard,
     dates_keyboard,
+    edit_field_keyboard,
     main_menu_reply_keyboard,
     services_keyboard,
     slots_keyboard,
@@ -230,33 +233,60 @@ class TestCancelKeyboard:
         assert kb.inline_keyboard[0][0].text == "Отмена"
 
 
-class TestConfirmKeyboardEditButtons:
-    """Task #42: the confirmation card offers an edit button per field."""
+class TestConfirmKeyboardEditMenuButton:
+    """Task #48: the card carries a single "Изменить" button instead of
+    the per-field edit buttons of task #42."""
 
     def test_confirm_cancel_row_is_kept_first(self):
         kb = confirm_keyboard()
         first_row = kb.inline_keyboard[0]
-        assert [btn.text for btn in first_row] == ["Подтвердить", "Отменить"]
-        assert [btn.callback_data for btn in first_row] == [
+        assert [btn.text for btn in first_row][:2] == ["Подтвердить", "Отменить"]
+        assert [btn.callback_data for btn in first_row][:2] == [
             "confirm:yes",
             "confirm:cancel",
         ]
 
-    def test_every_editable_field_has_a_button(self):
+    def test_change_button_present(self):
         kb = confirm_keyboard()
+        change_buttons = [
+            btn
+            for row in kb.inline_keyboard
+            for btn in row
+            if btn.callback_data == EDIT_MENU
+        ]
+        assert len(change_buttons) == 1
+        assert "Изменить" in change_buttons[0].text
+
+    def test_field_edit_buttons_are_hidden(self):
+        # task #48: the edit options are NOT on the card anymore
+        kb = confirm_keyboard()
+        assert EDIT_MENU in _callbacks(kb)
+        for edit_callback in EDITABLE_FIELDS:
+            assert edit_callback not in _callbacks(kb)
+
+    def test_keyboard_has_a_single_row(self):
+        kb = confirm_keyboard()
+        assert [len(row) for row in kb.inline_keyboard] == [3]
+
+
+class TestEditFieldKeyboard:
+    """Task #48: the field selection keyboard shown after "Изменить"."""
+
+    def test_every_editable_field_has_a_button(self):
+        kb = edit_field_keyboard()
         callbacks = _callbacks(kb)
         for edit_callback in EDITABLE_FIELDS:
             assert edit_callback in callbacks
 
     def test_edit_buttons_use_the_edit_prefix(self):
-        kb = confirm_keyboard()
+        kb = edit_field_keyboard()
         edit_callbacks = [
             c for c in _callbacks(kb) if c.startswith(EDIT_FIELD_PREFIX)
         ]
         assert sorted(edit_callbacks) == sorted(EDITABLE_FIELDS)
 
     def test_edit_button_callbacks_match_the_fields(self):
-        kb = confirm_keyboard()
+        kb = edit_field_keyboard()
         callbacks = _callbacks(kb)
         assert EDIT_SERVICE in callbacks
         assert EDIT_DATE in callbacks
@@ -265,7 +295,7 @@ class TestConfirmKeyboardEditButtons:
         assert EDIT_PHONE in callbacks
 
     def test_edit_buttons_name_the_fields(self):
-        kb = confirm_keyboard()
+        kb = edit_field_keyboard()
         texts = _texts(kb)
         assert any("Услуга" in t for t in texts)
         assert any("Дата" in t for t in texts)
@@ -273,10 +303,18 @@ class TestConfirmKeyboardEditButtons:
         assert any("Имя" in t for t in texts)
         assert any("Телефон" in t for t in texts)
 
-    def test_layout_confirm_row_plus_two_edit_rows(self):
-        kb = confirm_keyboard()
-        # row 1: confirm/cancel, row 2: service/date/time, row 3: name/phone
-        assert [len(row) for row in kb.inline_keyboard] == [2, 3, 2]
+    def test_back_button_returns_to_the_confirmation(self):
+        kb = edit_field_keyboard()
+        assert BACK_TO_CONFIRM in _callbacks(kb)
+        assert "Назад" in _texts(kb)
+        # the back button is the last one, in its own row
+        assert _callbacks(kb)[-1] == BACK_TO_CONFIRM
+        assert len(kb.inline_keyboard[-1]) == 1
+
+    def test_layout_two_buttons_per_row_plus_back(self):
+        kb = edit_field_keyboard()
+        # 5 fields in rows of two + a trailing "Назад" row
+        assert [len(row) for row in kb.inline_keyboard] == [2, 2, 1, 1]
 
 
 class TestMainMenuReplyKeyboard:
