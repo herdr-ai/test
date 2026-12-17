@@ -107,6 +107,27 @@ async def on_start_book(
     await callback.answer()
 
 
+#: Text of the /help answer: the list of commands available to the user.
+HELP_TEXT = (
+    "Я бот записи в барбершоп. Доступные команды:\n"
+    "/start — главное меню\n"
+    "/book — записаться\n"
+    "/mybookings — мои записи\n"
+    "/back — шаг назад\n"
+    "/help — эта справка"
+)
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    """/help: list the commands available to the user (task #43).
+
+    Works from any state of the dialog (including none) and does not
+    touch the FSM context, so an unfinished booking is not lost.
+    """
+    await message.answer(HELP_TEXT)
+
+
 @router.message(Command("book"))
 async def cmd_book(message: Message, state: FSMContext, repo: BookingRepository) -> None:
     """/book: start the booking flow with the services list."""
@@ -583,3 +604,28 @@ async def on_back_from_edit(
     """
     await _redisplay_confirmation(callback.message, state, repo)
     await callback.answer("Возврат к подтверждению")
+
+
+# -- Fallback for messages outside an active FSM state, task #43 ---------------
+
+
+@router.message(StateFilter(None))
+async def on_fallback_message(message: Message) -> None:
+    """Fallback: any text received while no FSM state is active (task #43).
+
+    Registered last, so it only catches messages that matched no other
+    handler and whose FSM state is ``None``: arbitrary chat text or an
+    unknown command. The user gets a hint pointing at /help; the FSM
+    context is left untouched.
+    """
+    text = (message.text or "").strip()
+    if text.startswith("/"):
+        await message.answer(
+            "Неизвестная команда. Список доступных команд: /help"
+        )
+    else:
+        await message.answer(
+            "Не понял это сообщение.\n"
+            "Начать запись можно командой /book, "
+            "список команд — /help."
+        )

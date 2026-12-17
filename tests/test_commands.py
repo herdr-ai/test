@@ -1,6 +1,15 @@
-"""Tests for /start, /book, the main menu button and the service callback."""
+"""Tests for /start, /book, /help, the fallback handler, the main menu
+button and the service callback."""
 
-from bot.handlers import cmd_book, cmd_start, on_service_chosen, on_start_book
+from bot.handlers import (
+    HELP_TEXT,
+    cmd_book,
+    cmd_help,
+    cmd_start,
+    on_fallback_message,
+    on_service_chosen,
+    on_start_book,
+)
 from bot.keyboards import START_BOOK
 from bot.states import BookingStates
 from tests.conftest import current_state, make_callback, make_message
@@ -80,6 +89,88 @@ class TestBookCommand:
             for btn in row
         ]
         assert callbacks == ["service:haircut", "service:beard", "service:coloring"]
+
+
+class TestHelpCommand:
+    """Task #43: /help lists the available commands."""
+
+    async def test_help_lists_all_commands(self, bot, state):
+        message = make_message("/help", bot)
+
+        await cmd_help(message=message)
+
+        text = bot.last_text()
+        for command in ("/start", "/book", "/mybookings", "/back", "/help"):
+            assert command in text
+
+    async def test_help_mentions_mybookings(self, bot, state):
+        message = make_message("/help", bot)
+
+        await cmd_help(message=message)
+
+        assert "/mybookings" in bot.last_text()
+
+    async def test_help_sends_exactly_one_message(self, bot, state):
+        message = make_message("/help", bot)
+
+        await cmd_help(message=message)
+
+        assert len(bot.sent_messages()) == 1
+        assert bot.last_text() == HELP_TEXT
+
+    async def test_help_does_not_touch_fsm_state(self, bot, state):
+        # An unfinished booking must survive the help request.
+        await state.set_state(BookingStates.entering_name)
+        await state.update_data(service_id="haircut", date="2026-01-10")
+        message = make_message("/help", bot)
+
+        await cmd_help(message=message)
+
+        assert await current_state(state) == BookingStates.entering_name
+        assert await state.get_data() == {"service_id": "haircut", "date": "2026-01-10"}
+
+    async def test_help_works_without_previous_state(self, bot, state):
+        message = make_message("/help", bot)
+
+        await cmd_help(message=message)
+
+        assert await current_state(state) is None
+        assert "/book" in bot.last_text()
+
+
+class TestFallbackHandler:
+    """Task #43: arbitrary text outside an active FSM state gets a hint."""
+
+    async def test_fallback_replies_with_hint(self, bot, state):
+        message = make_message("привет", bot)
+
+        await on_fallback_message(message=message)
+
+        text = bot.last_text()
+        assert "/help" in text
+        assert len(bot.sent_messages()) == 1
+
+    async def test_fallback_mentions_book_command(self, bot, state):
+        message = make_message("как дела?", bot)
+
+        await on_fallback_message(message=message)
+
+        assert "/book" in bot.last_text()
+
+    async def test_fallback_does_not_change_fsm_state(self, bot, state):
+        message = make_message("случайный текст", bot)
+
+        await on_fallback_message(message=message)
+
+        assert await current_state(state) is None
+        assert await state.get_data() == {}
+
+    async def test_fallback_for_unknown_command_points_to_help(self, bot, state):
+        message = make_message("/foobar", bot)
+
+        await on_fallback_message(message=message)
+
+        assert "/help" in bot.last_text()
 
 
 class TestStartBookButton:
